@@ -21,14 +21,29 @@ export const AdminLogin: React.FC = () => {
     setLoading(true);
 
     try {
-      const res = await fetch('/api/admin/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ password: trimmed })
-      });
+      const attemptLogin = async (endpoint: string) => {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ password: trimmed })
+        });
+        const rawText = await res.text().catch(() => '');
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+        return { res, data, rawText };
+      };
 
-      const data = await res.json().catch(() => null);
+      let result = await attemptLogin('/api/admin/auth/login');
+      if (result.res.status >= 500) {
+        result = await attemptLogin('/api/admin/login');
+      }
+
+      const { res, data, rawText } = result;
 
       if (res.ok && data?.token) {
         try {
@@ -41,7 +56,8 @@ export const AdminLogin: React.FC = () => {
       if (res.status === 401) {
         setError(data?.error || 'Invalid access code');
       } else {
-        setError(data?.error || `Unable to verify access code (HTTP ${res.status})`);
+        const detail = data?.error || (rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 140) : '');
+        setError(detail || `Unable to verify access code (HTTP ${res.status})`);
       }
     } catch {
       setError('Unable to reach authentication server. Please try again.');

@@ -4,7 +4,7 @@ import path from "path";
 import multer from "multer";
 import cookieParser from "cookie-parser";
 import jwt from "jsonwebtoken";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash, timingSafeEqual } from "crypto";
 import fs from "fs";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
@@ -121,7 +121,9 @@ function hasCustomAdminPassword(): boolean {
   return getAdminPassword() !== "DUHAADMIN";
 }
 
-const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || randomBytes(32).toString('hex');
+const ADMIN_JWT_SECRET =
+  process.env.ADMIN_JWT_SECRET ||
+  createHash('sha256').update(`${getAdminPassword()}:matilda-studio-jwt-v1`).digest('hex');
 const MAX_ORDER_AMOUNT = 2000;
 
 // Basic IP login rate limiter (10 attempts per 15 min)
@@ -1631,21 +1633,25 @@ app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/ad
       return res.status(429).json({ error: "Too many login attempts. Please wait 15 minutes." });
     }
 
-    const { password } = req.body || {};
+    let bodyObj: any = req.body;
+    if (typeof bodyObj === 'string') {
+      try { bodyObj = JSON.parse(bodyObj); } catch { bodyObj = {}; }
+    }
+    const password = bodyObj && typeof bodyObj === 'object' ? bodyObj.password : '';
     const currentPassword = getAdminPassword();
     const rawInput = (password || "").toString();
     const trimmedInput = rawInput.trim().replace(/^["']|["']$/g, '');
     const normalizedInput = currentPassword === 'DUHAADMIN' ? trimmedInput.toUpperCase() : trimmedInput;
 
-    const crypto = await import("crypto");
-    const hashA = crypto.createHash('sha256').update(normalizedInput).digest();
-    const hashB = crypto.createHash('sha256').update(currentPassword).digest();
-    const isValid = crypto.timingSafeEqual(hashA, hashB);
+    const hashA = createHash('sha256').update(normalizedInput).digest();
+    const hashB = createHash('sha256').update(currentPassword).digest();
+    const isValid = timingSafeEqual(hashA, hashB);
 
     if (isValid) {
       loginAttempts.delete(clientIp);
       const token = jwt.sign({ admin: true }, ADMIN_JWT_SECRET, { expiresIn: '7d' });
-      const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+      const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+      const isHttps = Boolean(req.secure || xfProto.includes('https'));
       try {
         res.cookie('admin_session', token, {
           httpOnly: true,
@@ -1668,7 +1674,8 @@ app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/ad
 });
 
 app.post(["/api/admin/auth/logout", "/api/admin/logout", "/admin/auth/logout", "/admin/logout"], (req, res) => {
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = Boolean(req.secure || xfProto.includes('https'));
   res.clearCookie('admin_session', { path: '/', sameSite: isHttps ? 'none' : 'lax', secure: isHttps });
   res.json({ success: true });
 });
