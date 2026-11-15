@@ -596,13 +596,62 @@ export async function deleteAdminProduct(id: string, slug?: string): Promise<boo
 }
 
 // --- Categories API ---
+const DEFAULT_CLIENT_CATEGORIES = [
+  { id: 'cat-studs', name: 'Studs', slug: 'studs', description: 'Handcrafted golden and silver studs.' },
+  { id: 'cat-hoops', name: 'Hoops', slug: 'hoops', description: 'Chic classic and statement hoops.' },
+  { id: 'cat-waist-chains', name: 'Waist Chains', slug: 'waist-chains', description: 'Adjustable statement waist and belly chains.' },
+  { id: 'cat-pendants', name: 'Pendants', slug: 'pendants', description: 'Detachable gothic, celestial, and keepsake pendants.' },
+  { id: 'cat-bracelets', name: 'Bracelets', slug: 'bracelets', description: 'Sterling silver and steel chainlink & floral bracelets.' },
+  { id: 'cat-nose-rings', name: 'Nose Rings', slug: 'nose-rings', description: 'No-piercing clip-on and traditional Marathi nose rings.' },
+  { id: 'cat-bangles', name: 'Bangles', slug: 'bangles', description: 'Hand-painted broad and slim glossy enamel bangles.' },
+  { id: 'cat-cuffs', name: 'Cuffs', slug: 'cuffs', description: 'Sculptural spiral, arm, and snail-inspired cuffs.' },
+  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' }
+];
+
+function getLocalDeletedCategoryKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem('matilda_deleted_categories');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.map((x: any) => String(x).toLowerCase()));
+    }
+  } catch (e) {}
+  return new Set<string>();
+}
+
+function recordLocalDeletedCategory(id?: string, slug?: string) {
+  try {
+    const set = getLocalDeletedCategoryKeys();
+    if (id) set.add(id.toLowerCase());
+    if (slug) {
+      const clean = slug.toLowerCase().trim();
+      set.add(clean);
+      set.add(`cat-${clean}`);
+    }
+    localStorage.setItem('matilda_deleted_categories', JSON.stringify(Array.from(set)));
+  } catch (e) {}
+}
+
+function unmarkLocalDeletedCategory(id?: string, slug?: string) {
+  try {
+    const set = getLocalDeletedCategoryKeys();
+    if (id) set.delete(id.toLowerCase());
+    if (slug) {
+      const clean = slug.toLowerCase().trim();
+      set.delete(clean);
+      set.delete(`cat-${clean}`);
+    }
+    localStorage.setItem('matilda_deleted_categories', JSON.stringify(Array.from(set)));
+  } catch (e) {}
+}
+
 export async function fetchPublicCategories(): Promise<any[]> {
   let cats: any[] | null = null;
 
-  // 1. Fetch via Express API endpoint
+  // 1. Fetch via authoritative Express API endpoint
   try {
-    const res = await fetch(`/api/categories?_t=${Date.now()}`, { cache: 'no-store' });
-    if (res.ok) {
+    const res = await withTimeout(fetch(`/api/categories?_t=${Date.now()}`, { cache: 'no-store' }), 4000, null as any);
+    if (res && res.ok) {
       const data = await safeJson(res);
       if (Array.isArray(data)) {
         cats = data;
@@ -616,11 +665,28 @@ export async function fetchPublicCategories(): Promise<any[]> {
   if (cats === null) {
     try {
       const client = getSupabase();
-      const { data: sbCats, error } = await client.from('categories').select('*');
-      if (!error && Array.isArray(sbCats) && sbCats.length > 0) {
-        cats = sbCats;
+      const [catsRes, metaRes] = await Promise.all([
+        client.from('categories').select('*').order('display_order', { ascending: true }).order('created_at', { ascending: true }),
+        client.from('store_settings').select('value').eq('id', 'categories_meta').maybeSingle()
+      ]);
+
+      if (!catsRes.error && Array.isArray(catsRes.data)) {
+        const initialized = Boolean(metaRes?.data?.value?.initialized);
+        const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_slugs)
+          ? new Set(metaRes.data.value.deleted_slugs.map((s: any) => String(s).toLowerCase()))
+          : new Set<string>();
+
+        if (catsRes.data.length > 0 || initialized) {
+          cats = catsRes.data.filter((c: any) => {
+            const slug = String(c.slug || c.name || '').toLowerCase().trim();
+            const id = String(c.id || '').toLowerCase().trim();
+            return !remoteDeleted.has(slug) && !remoteDeleted.has(id) && !remoteDeleted.has(`cat-${slug}`);
+          });
+        }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn('Supabase categories fallback notice:', e);
+    }
   }
 
   // 3. LocalStorage fallback
@@ -636,28 +702,11 @@ export async function fetchPublicCategories(): Promise<any[]> {
     } catch (e) {}
   }
 
-  const DEFAULT_CLIENT_CATEGORIES = [
-    { id: 'cat-studs', name: 'Studs', slug: 'studs', description: 'Handcrafted golden and silver studs.' },
-    { id: 'cat-hoops', name: 'Hoops', slug: 'hoops', description: 'Chic classic and statement hoops.' },
-    { id: 'cat-waist-chains', name: 'Waist Chains', slug: 'waist-chains', description: 'Adjustable statement waist and belly chains.' },
-    { id: 'cat-pendants', name: 'Pendants', slug: 'pendants', description: 'Detachable gothic, celestial, and keepsake pendants.' },
-    { id: 'cat-bracelets', name: 'Bracelets', slug: 'bracelets', description: 'Sterling silver and steel chainlink & floral bracelets.' },
-    { id: 'cat-nose-rings', name: 'Nose Rings', slug: 'nose-rings', description: 'No-piercing clip-on and traditional Marathi nose rings.' },
-    { id: 'cat-bangles', name: 'Bangles', slug: 'bangles', description: 'Hand-painted broad and slim glossy enamel bangles.' },
-    { id: 'cat-cuffs', name: 'Cuffs', slug: 'cuffs', description: 'Sculptural spiral, arm, and snail-inspired cuffs.' },
-    { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' },
-    { id: 'cat-jewelry', name: 'Jewelry', slug: 'jewelry', description: 'Solid 925 sterling silver jewelry forged in the valley.' },
-    { id: 'cat-ceramics', name: 'Ceramics', slug: 'ceramics', description: 'Handcrafted ceramic vessels and studio wares.' },
-    { id: 'cat-apparel', name: 'Apparel', slug: 'apparel', description: 'Curated studio garments and everyday textiles.' },
-    { id: 'cat-editorial', name: 'Editorial', slug: 'editorial', description: 'Artisanal publications, zines, and valley prints.' }
-  ];
+  const finalCats = cats !== null ? cats : DEFAULT_CLIENT_CATEGORIES;
 
-  const finalCats = (cats && cats.length > 0) ? cats : DEFAULT_CLIENT_CATEGORIES;
-
-  // Normalize format
-  return finalCats.map((c: any, idx: number) => {
+  const normalized = finalCats.map((c: any, idx: number) => {
     const name = c.name || c.title || 'Category';
-    const slug = (c.slug || name.toLowerCase().replace(/\s+/g, '-')).toLowerCase().trim();
+    const slug = (c.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).toLowerCase().trim();
     return {
       id: c.id || `cat-${slug}-${idx}`,
       name,
@@ -665,86 +714,218 @@ export async function fetchPublicCategories(): Promise<any[]> {
       description: c.description || ''
     };
   });
+
+  try {
+    localStorage.setItem('matilda_categories', JSON.stringify(normalized));
+  } catch (e) {}
+
+  return normalized;
 }
 
 export async function saveAdminCategory(category: any, isEdit: boolean): Promise<any> {
+  const cleanName = String(category.name || '').trim();
+  if (!cleanName) {
+    throw new Error('Category name is required.');
+  }
+
+  const cleanSlug = String(category.slug || cleanName)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || `cat-${Date.now()}`;
+
   const url = isEdit ? `/api/admin/categories/${encodeURIComponent(category.id)}` : '/api/admin/categories';
   const method = isEdit ? 'PUT' : 'POST';
 
-  const dbCat = {
+  const dbCat: any = {
     id: category.id,
-    name: category.name,
-    slug: category.slug,
-    description: category.description || ''
+    name: cleanName,
+    slug: cleanSlug,
+    description: String(category.description || '').trim(),
+    oldSlug: category.oldSlug
   };
 
-  // 1. Write to Express API
+  unmarkLocalDeletedCategory(dbCat.id, cleanSlug);
+
+  let savedCat: any = null;
+  let serverErrorMsg = '';
+
+  // 1. Write to Express API (which persists to Supabase + categories_meta)
   try {
-    const res = await fetch(url, {
+    const res = await withTimeout(fetch(url, {
       method,
       headers: getAdminAuthHeaders(),
       credentials: 'include',
       body: JSON.stringify(dbCat)
-    });
-    if (res.ok) {
-      const saved = await safeJson(res);
-      if (saved) {
-        dbCat.id = saved.id || dbCat.id;
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      const body = await safeJson(res);
+      if (res.ok && body) {
+        savedCat = body;
+      } else if (!res.ok) {
+        serverErrorMsg = body?.error || `Server responded with HTTP ${res.status}`;
       }
     }
-  } catch (e) {
+  } catch (e: any) {
+    serverErrorMsg = e?.message || 'Backend unavailable';
     console.warn('Backend category save notice:', e);
   }
 
-  // 2. Direct Supabase
-  try {
-    const client = getSupabase();
-    await client.from('categories').upsert(dbCat, { onConflict: 'id' });
-  } catch (sbErr) {
-    console.warn('Supabase category save notice:', sbErr);
+  // 2. Fallback direct Supabase write if backend didn't complete it
+  if (!savedCat) {
+    try {
+      const client = getSupabase();
+      let resolvedId = dbCat.id;
+
+      if (!isEdit) {
+        const { data: existingSlugRow } = await client
+          .from('categories')
+          .select('id')
+          .eq('slug', cleanSlug)
+          .maybeSingle();
+        if (existingSlugRow?.id) {
+          resolvedId = existingSlugRow.id;
+        }
+      } else if (category.oldSlug) {
+        const { data: existingById } = await client.from('categories').select('id').eq('id', dbCat.id).maybeSingle();
+        if (!existingById) {
+          const { data: existingByOldSlug } = await client.from('categories').select('id').eq('slug', category.oldSlug).maybeSingle();
+          if (existingByOldSlug?.id) resolvedId = existingByOldSlug.id;
+        }
+      }
+
+      const supabaseRow = {
+        id: resolvedId,
+        name: cleanName,
+        slug: cleanSlug,
+        description: dbCat.description,
+        updated_at: new Date().toISOString()
+      };
+
+      const { data: sbData, error: sbErr } = await client
+        .from('categories')
+        .upsert(supabaseRow, { onConflict: 'id' })
+        .select()
+        .single();
+
+      if (sbErr) {
+        throw new Error(sbErr.message || serverErrorMsg || 'Failed to save category to Supabase');
+      }
+
+      await client.from('store_settings').upsert({
+        id: 'categories_meta',
+        key: 'categories_meta',
+        value: { initialized: true, deleted_slugs: Array.from(getLocalDeletedCategoryKeys()) },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+
+      savedCat = sbData || supabaseRow;
+    } catch (sbErr: any) {
+      throw new Error(sbErr?.message || serverErrorMsg || 'Failed to save category');
+    }
   }
 
+  // 3. Keep localStorage cache in sync immediately
+  try {
+    const saved = localStorage.getItem('matilda_categories');
+    const list = saved ? JSON.parse(saved) : [];
+    const arr = Array.isArray(list) ? list : [];
+    const oldSlugLower = String(category.oldSlug || '').toLowerCase();
+    const filtered = arr.filter((c: any) =>
+      c.id !== savedCat.id &&
+      c.id !== dbCat.id &&
+      c.slug !== savedCat.slug &&
+      (!oldSlugLower || c.slug !== oldSlugLower)
+    );
+    filtered.push({
+      id: savedCat.id,
+      name: savedCat.name,
+      slug: savedCat.slug,
+      description: savedCat.description || ''
+    });
+    localStorage.setItem('matilda_categories', JSON.stringify(filtered));
+  } catch (e) {}
+
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
-  return dbCat;
+  return savedCat;
 }
 
 export async function deleteAdminCategory(id: string, slug?: string): Promise<boolean> {
-  const cleanSlug = slug || id.replace(/^cat-/, '').toLowerCase().trim();
-  const queryParam = slug ? `?slug=${encodeURIComponent(slug)}` : '';
+  const cleanSlug = (slug || id.replace(/^cat-/, '')).toLowerCase().trim();
+  const queryParam = cleanSlug ? `?slug=${encodeURIComponent(cleanSlug)}` : '';
+  recordLocalDeletedCategory(id, cleanSlug);
 
-  // 1. Express API delete
+  let backendOk = false;
+  let lastError = '';
+
+  // 1. Express API delete (also persists tombstone to categories_meta)
   try {
-    await fetch(`/api/admin/categories/${encodeURIComponent(id)}${queryParam}`, {
+    const res = await withTimeout(fetch(`/api/admin/categories/${encodeURIComponent(id)}${queryParam}`, {
       method: 'DELETE',
       headers: getAdminAuthHeaders(),
       credentials: 'include'
-    });
-  } catch (e) {
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      if (res.ok) {
+        backendOk = true;
+      } else {
+        const body = await safeJson(res);
+        lastError = body?.error || `HTTP ${res.status}`;
+      }
+    }
+  } catch (e: any) {
+    lastError = e?.message || 'Backend unavailable';
     console.warn('Backend category delete notice:', e);
   }
 
-  // 2. Direct Supabase delete
+  // 2. Direct Supabase delete & meta update (guarantees removal in Supabase even if backend failed)
+  let supabaseOk = false;
   try {
-    const safeId = sanitizePostgrestVal(id);
-    const safeSlug = sanitizePostgrestVal(cleanSlug);
-    if (safeId || safeSlug) {
-      const client = getSupabase();
-      const filters = [safeId ? `id.eq.${safeId}` : '', safeSlug ? `slug.eq.${safeSlug}` : ''].filter(Boolean).join(',');
-      if (filters) {
-        await client.from('categories').delete().or(filters);
-      }
+    const client = getSupabase();
+    let deleteErr: any = null;
+
+    if (id) {
+      const { error } = await client.from('categories').delete().eq('id', id);
+      if (error) deleteErr = error;
     }
-  } catch (sbErr) {
+    if (cleanSlug) {
+      const { error } = await client.from('categories').delete().eq('slug', cleanSlug);
+      if (error) deleteErr = error;
+    }
+
+    if (!deleteErr) {
+      supabaseOk = true;
+      await client.from('store_settings').upsert({
+        id: 'categories_meta',
+        key: 'categories_meta',
+        value: { initialized: true, deleted_slugs: Array.from(getLocalDeletedCategoryKeys()) },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    } else {
+      lastError = deleteErr.message || lastError;
+    }
+  } catch (sbErr: any) {
+    lastError = sbErr?.message || lastError;
     console.warn('Supabase category delete notice:', sbErr);
   }
 
-  // 3. Clear from LocalStorage fallback
+  if (!backendOk && !supabaseOk) {
+    throw new Error(lastError || 'Failed to delete category from server and Supabase.');
+  }
+
+  // 3. Update LocalStorage cache
   try {
     const saved = localStorage.getItem('matilda_categories');
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        const filtered = parsed.filter((c: any) => c.id !== id && c.slug !== cleanSlug && c.id !== cleanSlug);
+        const filtered = parsed.filter((c: any) => {
+          const cs = String(c.slug || '').toLowerCase();
+          const cid = String(c.id || '').toLowerCase();
+          return cid !== id.toLowerCase() && cs !== cleanSlug && cid !== cleanSlug;
+        });
         localStorage.setItem('matilda_categories', JSON.stringify(filtered));
       }
     }
@@ -754,26 +935,90 @@ export async function deleteAdminCategory(id: string, slug?: string): Promise<bo
   return true;
 }
 
-export async function resetAdminCategories(): Promise<any[]> {
+export async function clearAllAdminCategories(): Promise<any[]> {
+  let backendOk = false;
+  let supabaseOk = false;
+
   try {
-    localStorage.removeItem('matilda_categories');
+    const res = await withTimeout(fetch('/api/admin/categories/clear-all', {
+      method: 'POST',
+      headers: getAdminAuthHeaders(),
+      credentials: 'include'
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      if (res.ok) backendOk = true;
+    }
   } catch (e) {}
 
   try {
     const client = getSupabase();
-    await client.from('categories').delete().neq('id', '___non_existent___');
+    const { error } = await client.from('categories').delete().neq('id', '___non_existent___');
+    if (!error) {
+      supabaseOk = true;
+      DEFAULT_CLIENT_CATEGORIES.forEach(c => recordLocalDeletedCategory(c.id, c.slug));
+      await client.from('store_settings').upsert({
+        id: 'categories_meta',
+        key: 'categories_meta',
+        value: { initialized: true, deleted_slugs: Array.from(getLocalDeletedCategoryKeys()) },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    }
   } catch (e) {}
 
+  if (!backendOk && !supabaseOk) {
+    throw new Error('Failed to clear categories in Supabase.');
+  }
+
   try {
-    await fetch('/api/admin/categories/clear-all', {
-      method: 'POST',
-      headers: getAdminAuthHeaders(),
-      credentials: 'include'
-    });
+    localStorage.setItem('matilda_categories', JSON.stringify([]));
   } catch (e) {}
 
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
   return [];
+}
+
+export async function resetAdminCategories(): Promise<any[]> {
+  try {
+    localStorage.removeItem('matilda_deleted_categories');
+  } catch (e) {}
+
+  let result: any[] | null = null;
+  try {
+    const res = await withTimeout(fetch('/api/admin/categories/reset', {
+      method: 'POST',
+      headers: getAdminAuthHeaders(),
+      credentials: 'include'
+    }), 5000, null as any);
+    if (res && res.ok) {
+      const data = await safeJson(res);
+      if (Array.isArray(data)) result = data;
+    }
+  } catch (e) {}
+
+  if (!result) {
+    try {
+      const client = getSupabase();
+      await client.from('categories').delete().neq('id', '___non_existent___');
+      const seedRows = DEFAULT_CLIENT_CATEGORIES.map((c, idx) => ({ ...c, display_order: idx }));
+      await client.from('categories').upsert(seedRows, { onConflict: 'id' });
+      await client.from('store_settings').upsert({
+        id: 'categories_meta',
+        key: 'categories_meta',
+        value: { initialized: true, deleted_slugs: [] },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+      result = seedRows;
+    } catch (e) {}
+  }
+
+  const finalList = result || [...DEFAULT_CLIENT_CATEGORIES];
+  try {
+    localStorage.setItem('matilda_categories', JSON.stringify(finalList));
+  } catch (e) {}
+
+  broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
+  return finalList;
 }
 
 // --- Customers API ---

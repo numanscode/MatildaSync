@@ -293,11 +293,7 @@ const DEFAULT_CATEGORIES = [
   { id: 'cat-nose-rings', name: 'Nose Rings', slug: 'nose-rings', description: 'No-piercing clip-on and traditional Marathi nose rings.' },
   { id: 'cat-bangles', name: 'Bangles', slug: 'bangles', description: 'Hand-painted broad and slim glossy enamel bangles.' },
   { id: 'cat-cuffs', name: 'Cuffs', slug: 'cuffs', description: 'Sculptural spiral, arm, and snail-inspired cuffs.' },
-  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' },
-  { id: 'cat-jewelry', name: 'Jewelry', slug: 'jewelry', description: 'Solid 925 sterling silver jewelry forged in the valley.' },
-  { id: 'cat-ceramics', name: 'Ceramics', slug: 'ceramics', description: 'Handcrafted ceramic vessels and studio wares.' },
-  { id: 'cat-apparel', name: 'Apparel', slug: 'apparel', description: 'Curated studio garments and everyday textiles.' },
-  { id: 'cat-editorial', name: 'Editorial', slug: 'editorial', description: 'Artisanal publications, zines, and valley prints.' }
+  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' }
 ];
 
 const CATEGORIES_STORAGE_PATHS = [
@@ -305,17 +301,59 @@ const CATEGORIES_STORAGE_PATHS = [
   path.join('/tmp', 'matilda_categories.json')
 ];
 
+const CATEGORIES_META_STORAGE_PATHS = [
+  path.join(process.cwd(), 'data', 'categories_meta.json'),
+  path.join('/tmp', 'matilda_categories_meta.json')
+];
+
+interface CategoriesMeta {
+  initialized: boolean;
+  deleted_slugs: string[];
+}
+
+function loadCategoriesMetaFromDisk(): CategoriesMeta {
+  for (const fp of CATEGORIES_META_STORAGE_PATHS) {
+    try {
+      if (fs.existsSync(fp)) {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (parsed && typeof parsed === 'object') {
+          return {
+            initialized: Boolean(parsed.initialized),
+            deleted_slugs: Array.isArray(parsed.deleted_slugs) ? parsed.deleted_slugs : []
+          };
+        }
+      }
+    } catch (e) {}
+  }
+  return { initialized: false, deleted_slugs: [] };
+}
+
+function persistCategoriesMetaToDisk(meta: CategoriesMeta) {
+  for (const fp of CATEGORIES_META_STORAGE_PATHS) {
+    try {
+      const dir = path.dirname(fp);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(fp, JSON.stringify(meta, null, 2), 'utf-8');
+    } catch (e) {}
+  }
+}
+
+let categoriesMeta: CategoriesMeta = loadCategoriesMetaFromDisk();
+const deletedCategorySlugs = new Set<string>(categoriesMeta.deleted_slugs);
+
 function loadPersistedCategories(): any[] {
   for (const fp of CATEGORIES_STORAGE_PATHS) {
     try {
       if (fs.existsSync(fp)) {
         const raw = fs.readFileSync(fp, 'utf-8');
         const list = JSON.parse(raw);
-        if (Array.isArray(list) && list.length > 0) return list;
+        if (Array.isArray(list)) {
+          if (list.length > 0 || categoriesMeta.initialized) return list;
+        }
       }
     } catch (e) {}
   }
-  return [...DEFAULT_CATEGORIES];
+  return categoriesMeta.initialized ? [] : [...DEFAULT_CATEGORIES];
 }
 
 function persistCategoriesToDisk(categories: any[]) {
@@ -328,8 +366,108 @@ function persistCategoriesToDisk(categories: any[]) {
   }
 }
 
-let inMemoryCategories: any[] = loadPersistedCategories();
-const deletedCategorySlugs = new Set<string>();
+function isCategoryDeleted(c: any, deletedSet: Set<string> = deletedCategorySlugs): boolean {
+  if (!c) return true;
+  const slug = String(c.slug || c.name || '').toLowerCase().trim();
+  const id = String(c.id || '').toLowerCase().trim();
+  return (
+    (slug !== '' && (deletedSet.has(slug) || deletedSet.has(`cat-${slug}`))) ||
+    (id !== '' && deletedSet.has(id))
+  );
+}
+
+let inMemoryCategories: any[] = loadPersistedCategories().filter(c => !isCategoryDeleted(c));
+
+async function saveCategoriesMeta(supabase: SupabaseClient | null, initialized: boolean) {
+  categoriesMeta = {
+    initialized,
+    deleted_slugs: Array.from(deletedCategorySlugs)
+  };
+  persistCategoriesMetaToDisk(categoriesMeta);
+  if (supabase) {
+    try {
+      await supabase.from('store_settings').upsert({
+        id: 'categories_meta',
+        key: 'categories_meta',
+        value: categoriesMeta,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    } catch (e) {
+      console.warn("Supabase categories_meta upsert notice:", e);
+    }
+  }
+}
+
+async function fetchAuthoritativeCategories(): Promise<any[]> {
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const [catsRes, metaRes] = await Promise.all([
+        withTimeoutServer(
+          supabase.from('categories').select('*').order('display_order', { ascending: true }).order('created_at', { ascending: true }),
+          2500,
+          { data: null, error: { message: 'timeout' } } as any
+        ),
+        withTimeoutServer(
+          supabase.from('store_settings').select('*').eq('id', 'categories_meta').maybeSingle(),
+          2500,
+          { data: null, error: null } as any
+        )
+      ]);
+
+      const remoteMetaVal = metaRes?.data?.value;
+      if (remoteMetaVal && typeof remoteMetaVal === 'object') {
+        if (remoteMetaVal.initialized) categoriesMeta.initialized = true;
+        if (Array.isArray(remoteMetaVal.deleted_slugs)) {
+          remoteMetaVal.deleted_slugs.forEach((s: string) => deletedCategorySlugs.add(String(s).toLowerCase()));
+        }
+        categoriesMeta.deleted_slugs = Array.from(deletedCategorySlugs);
+        persistCategoriesMetaToDisk(categoriesMeta);
+      }
+
+      if (!catsRes.error && Array.isArray(catsRes.data)) {
+        if (catsRes.data.length > 0) {
+          const filtered = catsRes.data.filter((c: any) => !isCategoryDeleted(c));
+          inMemoryCategories = filtered;
+          persistCategoriesToDisk(inMemoryCategories);
+          if (!categoriesMeta.initialized) {
+            await saveCategoriesMeta(supabase, true);
+          }
+          return filtered;
+        }
+
+        // Supabase categories table is empty
+        if (categoriesMeta.initialized) {
+          inMemoryCategories = [];
+          persistCategoriesToDisk([]);
+          return [];
+        }
+
+        // First-time seed into Supabase categories
+        const seedRows = DEFAULT_CATEGORIES
+          .filter(c => !isCategoryDeleted(c))
+          .map((c, idx) => ({
+            id: c.id,
+            name: c.name,
+            slug: c.slug,
+            description: c.description || '',
+            display_order: idx
+          }));
+        if (seedRows.length > 0) {
+          await supabase.from('categories').upsert(seedRows, { onConflict: 'id' });
+        }
+        await saveCategoriesMeta(supabase, true);
+        inMemoryCategories = seedRows;
+        persistCategoriesToDisk(inMemoryCategories);
+        return seedRows;
+      }
+    } catch (e) {
+      console.warn("Supabase authoritative categories fetch notice:", e);
+    }
+  }
+
+  return inMemoryCategories.filter(c => !isCategoryDeleted(c));
+}
 
 const PRODUCTS_STORAGE_PATHS = [
   path.join(process.cwd(), 'data', 'products.json'),
@@ -581,16 +719,8 @@ if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
 
       // 2. Sync categories
       try {
-        const { data: sbCats } = await withTimeoutServer(
-          supabase.from('categories').select('*'),
-          3500,
-          { data: null, error: null } as any
-        );
-        if (Array.isArray(sbCats) && sbCats.length > 0) {
-          console.log(`[Supabase Server] Synchronized ${sbCats.length} categories from Supabase.`);
-          inMemoryCategories = sbCats;
-          persistCategoriesToDisk(inMemoryCategories);
-        }
+        const syncedCats = await fetchAuthoritativeCategories();
+        console.log(`[Supabase Server] Synchronized ${syncedCats.length} categories.`);
       } catch (e) {
         console.warn("[Supabase Server] Categories sync notice:", e);
       }
@@ -2105,251 +2235,319 @@ app.delete(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async 
 app.get(["/api/categories", "/categories", "/api/categories/"], async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    let catList: any[] = inMemoryCategories && inMemoryCategories.length > 0 ? [...inMemoryCategories] : [...DEFAULT_CATEGORIES];
-    
-    try {
-      const supabase = initServerSupabase();
-      if (supabase) {
-        const { data: sbCats } = await withTimeoutServer(supabase.from('categories').select('*'), 2000, { data: null, error: null } as any);
-        if (Array.isArray(sbCats) && sbCats.length > 0) {
-          for (const sc of sbCats) {
-            const sSlug = (sc.slug || sc.name || '').toLowerCase().trim();
-            const sId = (sc.id || '').toLowerCase().trim();
-            if (!deletedCategorySlugs.has(sSlug) && !deletedCategorySlugs.has(sId) && !deletedCategorySlugs.has(`cat-${sSlug}`)) {
-              if (!catList.some(c => c.id === sc.id || (c.slug && c.slug.toLowerCase() === sSlug))) {
-                catList.push(sc);
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Supabase categories fetch notice:", e);
-    }
-
-    // Exclude deleted categories
-    catList = catList.filter(c => {
-      if (!c) return false;
-      const slug = (c.slug || c.name || '').toLowerCase().trim();
-      const id = (c.id || '').toLowerCase().trim();
-      return !deletedCategorySlugs.has(slug) && !deletedCategorySlugs.has(id) && !deletedCategorySlugs.has(`cat-${slug}`);
-    });
-
-    if (catList.length === 0) {
-      catList = [...DEFAULT_CATEGORIES];
-    }
-
+    const catList = await fetchAuthoritativeCategories();
     return res.json(catList);
   } catch (err: any) {
     console.warn("Categories route fallback:", err);
-    return res.json(DEFAULT_CATEGORIES);
+    return res.json(inMemoryCategories.filter(c => !isCategoryDeleted(c)));
   }
 });
 
 app.get(["/api/admin/categories", "/admin/categories"], adminAuth, async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    let list: any[] = inMemoryCategories && inMemoryCategories.length > 0 ? [...inMemoryCategories] : [...DEFAULT_CATEGORIES];
-    
-    try {
-      const supabase = initServerSupabase();
-      if (supabase) {
-        const { data: sbCats } = await withTimeoutServer(supabase.from('categories').select('*'), 2000, { data: null, error: null } as any);
-        if (Array.isArray(sbCats) && sbCats.length > 0) {
-          for (const sc of sbCats) {
-            const sSlug = (sc.slug || sc.name || '').toLowerCase().trim();
-            const sId = (sc.id || '').toLowerCase().trim();
-            if (!deletedCategorySlugs.has(sSlug) && !deletedCategorySlugs.has(sId) && !deletedCategorySlugs.has(`cat-${sSlug}`)) {
-              if (!list.some(c => c.id === sc.id || (c.slug && c.slug.toLowerCase() === sSlug))) {
-                list.push(sc);
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Supabase admin categories fetch notice:", e);
-    }
-
-    list = list.filter(c => {
-      if (!c) return false;
-      const slug = (c.slug || c.name || '').toLowerCase().trim();
-      const id = (c.id || '').toLowerCase().trim();
-      return !deletedCategorySlugs.has(slug) && !deletedCategorySlugs.has(id) && !deletedCategorySlugs.has(`cat-${slug}`);
-    });
-
-    if (list.length === 0) {
-      list = [...DEFAULT_CATEGORIES];
-    }
-
+    const list = await fetchAuthoritativeCategories();
     return res.json(list);
   } catch (err: any) {
     console.warn("Admin categories route fallback:", err);
-    return res.json(DEFAULT_CATEGORIES);
+    return res.json(inMemoryCategories.filter(c => !isCategoryDeleted(c)));
   }
 });
 
 app.post(["/api/admin/categories/clear-all", "/admin/categories/clear-all"], adminAuth, async (req, res) => {
-  inMemoryCategories = [];
-  persistCategoriesToDisk([]);
-  
   try {
+    DEFAULT_CATEGORIES.forEach(c => {
+      deletedCategorySlugs.add(c.slug);
+      deletedCategorySlugs.add(c.id);
+    });
+    inMemoryCategories.forEach(c => {
+      if (c?.slug) deletedCategorySlugs.add(String(c.slug).toLowerCase());
+      if (c?.id) deletedCategorySlugs.add(String(c.id).toLowerCase());
+    });
+    inMemoryCategories = [];
+    persistCategoriesToDisk([]);
+
     const supabase = initServerSupabase();
     if (supabase) {
-      await supabase.from('categories').delete().neq('id', '___nonexistent___');
+      const { error: delErr } = await supabase.from('categories').delete().neq('id', '___nonexistent___');
+      if (delErr) {
+        console.error("Supabase categories clear error:", delErr);
+        return res.status(500).json({ error: delErr.message || "Failed to clear categories in Supabase" });
+      }
     }
-  } catch (e) {
-    console.warn("Supabase categories clear notice:", e);
-  }
+    await saveCategoriesMeta(supabase, true);
 
-  res.json({ success: true, categories: [] });
+    return res.json({ success: true, categories: [] });
+  } catch (e: any) {
+    console.error("Clear all categories error:", e);
+    return res.status(500).json({ error: e?.message || "Failed to clear categories" });
+  }
 });
 
 app.post(["/api/admin/categories", "/admin/categories"], adminAuth, async (req, res) => {
-  const { id, name, slug, description } = req.body || {};
-  const newSlug = (slug || name || 'new').toLowerCase().trim().replace(/\s+/g, '-');
-  const newCat = {
-    id: id || `cat-${newSlug}-${Date.now()}`,
-    name: name || 'New Category',
-    slug: newSlug,
-    description: description || ''
-  };
-
-  deletedCategorySlugs.delete(newSlug);
-  deletedCategorySlugs.delete(newCat.id);
-  deletedCategorySlugs.delete(`cat-${newSlug}`);
-
-  inMemoryCategories = inMemoryCategories.filter(c => c.id !== newCat.id && c.slug !== newCat.slug);
-  inMemoryCategories.push(newCat);
-  persistCategoriesToDisk(inMemoryCategories);
-
-  // Sync to Supabase
   try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      await supabase.from('categories').upsert(newCat, { onConflict: 'id' });
+    const { id, name, slug, description } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: "Category name is required" });
     }
-  } catch (e) {
-    console.warn("Supabase category insert notice:", e);
-  }
 
-  res.json(newCat);
+    const newSlug = String(slug || cleanName)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `cat-${Date.now()}`;
+
+    let resolvedId = String(id || '').trim() || `cat-${newSlug}-${Date.now()}`;
+    const supabase = initServerSupabase();
+
+    if (supabase) {
+      const { data: existingBySlug } = await supabase
+        .from('categories')
+        .select('id')
+        .eq('slug', newSlug)
+        .maybeSingle();
+      if (existingBySlug?.id) {
+        resolvedId = existingBySlug.id;
+      }
+    }
+
+    const newCat = {
+      id: resolvedId,
+      name: cleanName,
+      slug: newSlug,
+      description: String(description || '').trim(),
+      updated_at: new Date().toISOString()
+    };
+
+    deletedCategorySlugs.delete(newSlug);
+    deletedCategorySlugs.delete(newCat.id.toLowerCase());
+    deletedCategorySlugs.delete(`cat-${newSlug}`);
+
+    if (supabase) {
+      const { data: savedRow, error: upsertErr } = await supabase
+        .from('categories')
+        .upsert(newCat, { onConflict: 'id' })
+        .select()
+        .single();
+
+      if (upsertErr) {
+        console.error("Supabase category insert error:", upsertErr);
+        return res.status(500).json({ error: upsertErr.message || "Failed to save category to Supabase" });
+      }
+      await saveCategoriesMeta(supabase, true);
+
+      const finalCat = savedRow || newCat;
+      inMemoryCategories = inMemoryCategories.filter(c => c.id !== finalCat.id && c.slug !== finalCat.slug);
+      inMemoryCategories.push(finalCat);
+      persistCategoriesToDisk(inMemoryCategories);
+      return res.json(finalCat);
+    }
+
+    await saveCategoriesMeta(null, true);
+    inMemoryCategories = inMemoryCategories.filter(c => c.id !== newCat.id && c.slug !== newCat.slug);
+    inMemoryCategories.push(newCat);
+    persistCategoriesToDisk(inMemoryCategories);
+    return res.json(newCat);
+  } catch (e: any) {
+    console.error("Category create exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to create category" });
+  }
 });
 
 app.put(["/api/admin/categories/:id", "/admin/categories/:id"], adminAuth, async (req, res) => {
-  const { id } = req.params;
-  const targetId = decodeURIComponent(id);
-  const { name, slug, description, oldSlug } = req.body || {};
-
-  const cleanOldSlug = (oldSlug || targetId.replace(/^cat-/, '')).toLowerCase().trim();
-  const newSlug = (slug || name || '').toLowerCase().trim().replace(/\s+/g, '-');
-  const updatedCat = {
-    id: targetId,
-    name: name || 'Category',
-    slug: newSlug,
-    description: description || ''
-  };
-
-  deletedCategorySlugs.delete(newSlug);
-  deletedCategorySlugs.delete(targetId);
-  deletedCategorySlugs.delete(`cat-${newSlug}`);
-
-  let found = false;
-  inMemoryCategories = inMemoryCategories.map(c => {
-    if (c.id === targetId || (c.slug && c.slug.toLowerCase() === cleanOldSlug) || (c.slug && c.slug.toLowerCase() === newSlug)) {
-      found = true;
-      return updatedCat;
-    }
-    return c;
-  });
-  if (!found) {
-    inMemoryCategories.push(updatedCat);
-  }
-  persistCategoriesToDisk(inMemoryCategories);
-
-  // Sync to Supabase
   try {
+    const { id } = req.params;
+    const targetId = decodeURIComponent(id).trim();
+    const { name, slug, description, oldSlug } = req.body || {};
+
+    const cleanName = String(name || 'Category').trim();
+    const cleanOldSlug = String(oldSlug || targetId.replace(/^cat-/, '')).toLowerCase().trim();
+    const newSlug = String(slug || cleanName)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || cleanOldSlug || `cat-${Date.now()}`;
+
     const supabase = initServerSupabase();
+    let resolvedId = targetId;
+
     if (supabase) {
-      await supabase.from('categories').upsert(updatedCat, { onConflict: 'id' });
-    }
-  } catch (e) {
-    console.warn("Supabase category update notice:", e);
-  }
-
-  // Update products if slug changed
-  if (cleanOldSlug && cleanOldSlug !== newSlug) {
-    deletedCategorySlugs.add(cleanOldSlug);
-    deletedCategorySlugs.add(`cat-${cleanOldSlug}`);
-
-    inMemoryProducts = inMemoryProducts.map(p => {
-      const pCat = (p.category || '').toLowerCase().trim();
-      if (pCat === cleanOldSlug || pCat === targetId.toLowerCase() || pCat === `cat-${cleanOldSlug}`) {
-        return { ...p, category: newSlug };
+      const { data: existingById } = await supabase.from('categories').select('id').eq('id', targetId).maybeSingle();
+      if (!existingById && cleanOldSlug) {
+        const { data: existingByOldSlug } = await supabase.from('categories').select('id').eq('slug', cleanOldSlug).maybeSingle();
+        if (existingByOldSlug?.id) resolvedId = existingByOldSlug.id;
       }
-      return p;
-    });
-  }
+    }
 
-  res.json(updatedCat);
+    const updatedCat = {
+      id: resolvedId,
+      name: cleanName,
+      slug: newSlug,
+      description: String(description || '').trim(),
+      updated_at: new Date().toISOString()
+    };
+
+    deletedCategorySlugs.delete(newSlug);
+    deletedCategorySlugs.delete(resolvedId.toLowerCase());
+    deletedCategorySlugs.delete(`cat-${newSlug}`);
+
+    if (supabase) {
+      const { data: savedRow, error: upsertErr } = await supabase
+        .from('categories')
+        .upsert(updatedCat, { onConflict: 'id' })
+        .select()
+        .single();
+
+      if (upsertErr) {
+        console.error("Supabase category update error:", upsertErr);
+        return res.status(500).json({ error: upsertErr.message || "Failed to update category in Supabase" });
+      }
+      await saveCategoriesMeta(supabase, true);
+
+      let found = false;
+      const finalCat = savedRow || updatedCat;
+      inMemoryCategories = inMemoryCategories.map(c => {
+        if (c.id === targetId || c.id === resolvedId || (c.slug && c.slug.toLowerCase() === cleanOldSlug) || (c.slug && c.slug.toLowerCase() === newSlug)) {
+          found = true;
+          return finalCat;
+        }
+        return c;
+      });
+      if (!found) inMemoryCategories.push(finalCat);
+      persistCategoriesToDisk(inMemoryCategories);
+
+      if (cleanOldSlug && cleanOldSlug !== newSlug) {
+        deletedCategorySlugs.add(cleanOldSlug);
+        deletedCategorySlugs.add(`cat-${cleanOldSlug}`);
+        await saveCategoriesMeta(supabase, true);
+
+        inMemoryProducts = inMemoryProducts.map(p => {
+          const pCat = (p.category || '').toLowerCase().trim();
+          if (pCat === cleanOldSlug || pCat === targetId.toLowerCase() || pCat === `cat-${cleanOldSlug}`) {
+            return { ...p, category: newSlug };
+          }
+          return p;
+        });
+        persistProductsToDisk(inMemoryProducts);
+
+        try {
+          await supabase.from('products').update({ category: newSlug }).eq('category', cleanOldSlug);
+        } catch (pErr) {}
+      }
+
+      return res.json(finalCat);
+    }
+
+    await saveCategoriesMeta(null, true);
+    let found = false;
+    inMemoryCategories = inMemoryCategories.map(c => {
+      if (c.id === targetId || (c.slug && c.slug.toLowerCase() === cleanOldSlug) || (c.slug && c.slug.toLowerCase() === newSlug)) {
+        found = true;
+        return updatedCat;
+      }
+      return c;
+    });
+    if (!found) inMemoryCategories.push(updatedCat);
+    persistCategoriesToDisk(inMemoryCategories);
+    return res.json(updatedCat);
+  } catch (e: any) {
+    console.error("Category update exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to update category" });
+  }
 });
 
 app.delete(["/api/admin/categories/:id", "/admin/categories/:id"], adminAuth, async (req, res) => {
-  const { id } = req.params;
-  const targetId = decodeURIComponent(id).trim();
-  const querySlug = (req.query.slug as string || '').toLowerCase().trim();
-  
-  const matchedCat = inMemoryCategories.find(c => c.id === targetId || c.slug === targetId || c.slug === querySlug);
-  const targetSlug = (querySlug || matchedCat?.slug || targetId.replace(/^cat-/, '')).toLowerCase().trim();
-
-  deletedCategorySlugs.add(targetId);
-  deletedCategorySlugs.add(targetSlug);
-  deletedCategorySlugs.add(`cat-${targetSlug}`);
-  if (matchedCat?.id) deletedCategorySlugs.add(matchedCat.id);
-
-  inMemoryCategories = inMemoryCategories.filter(c => {
-    const s = (c.slug || '').toLowerCase().trim();
-    const cid = (c.id || '').toLowerCase().trim();
-    return cid !== targetId.toLowerCase() && cid !== targetSlug && s !== targetSlug && s !== targetId.toLowerCase();
-  });
-  persistCategoriesToDisk(inMemoryCategories);
-
-  // Delete from Supabase
   try {
+    const { id } = req.params;
+    const targetId = decodeURIComponent(id).trim();
+    const querySlug = String(req.query.slug || '').toLowerCase().trim();
+
+    const matchedCat = inMemoryCategories.find(c => c.id === targetId || c.slug === targetId || (querySlug && c.slug === querySlug));
+    const targetSlug = (querySlug || matchedCat?.slug || targetId.replace(/^cat-/, '')).toLowerCase().trim();
+
+    if (targetId) deletedCategorySlugs.add(targetId.toLowerCase());
+    if (targetSlug) {
+      deletedCategorySlugs.add(targetSlug);
+      deletedCategorySlugs.add(`cat-${targetSlug}`);
+    }
+    if (matchedCat?.id) deletedCategorySlugs.add(String(matchedCat.id).toLowerCase());
+
+    inMemoryCategories = inMemoryCategories.filter(c => {
+      const s = String(c.slug || '').toLowerCase().trim();
+      const cid = String(c.id || '').toLowerCase().trim();
+      return cid !== targetId.toLowerCase() && cid !== targetSlug && s !== targetSlug && s !== targetId.toLowerCase();
+    });
+    persistCategoriesToDisk(inMemoryCategories);
+
     const supabase = initServerSupabase();
     if (supabase) {
-      await supabase.from('categories').delete().or(`id.eq.${targetId},slug.eq.${targetSlug}`);
+      if (targetId) {
+        const { error: delByIdErr } = await supabase.from('categories').delete().eq('id', targetId);
+        if (delByIdErr) {
+          console.error("Supabase category delete by id error:", delByIdErr);
+          return res.status(500).json({ error: delByIdErr.message || "Failed to delete category from Supabase" });
+        }
+      }
+      if (targetSlug) {
+        const { error: delBySlugErr } = await supabase.from('categories').delete().eq('slug', targetSlug);
+        if (delBySlugErr) {
+          console.error("Supabase category delete by slug error:", delBySlugErr);
+          return res.status(500).json({ error: delBySlugErr.message || "Failed to delete category from Supabase" });
+        }
+      }
     }
-  } catch (e) {
-    console.warn("Supabase category delete notice:", e);
+
+    await saveCategoriesMeta(supabase, true);
+
+    inMemoryProducts = inMemoryProducts.map(p => {
+      const pCat = (p.category || '').toLowerCase().trim();
+      if (pCat === targetSlug || pCat === targetId.toLowerCase() || pCat === `cat-${targetSlug}`) {
+        return { ...p, category: 'general' };
+      }
+      return p;
+    });
+    persistProductsToDisk(inMemoryProducts);
+
+    if (supabase && targetSlug) {
+      try {
+        await supabase.from('products').update({ category: 'general' }).eq('category', targetSlug);
+      } catch (pErr) {}
+    }
+
+    return res.json({ success: true, message: "Category deleted", deletedId: targetId, deletedSlug: targetSlug });
+  } catch (e: any) {
+    console.error("Category delete exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to delete category" });
   }
-
-  // Re-categorize products that had this category to 'general'
-  inMemoryProducts = inMemoryProducts.map(p => {
-    const pCat = (p.category || '').toLowerCase().trim();
-    if (pCat === targetSlug || pCat === targetId.toLowerCase() || pCat === `cat-${targetSlug}`) {
-      return { ...p, category: 'general' };
-    }
-    return p;
-  });
-
-  res.json({ success: true, message: "Category deleted" });
 });
 
 app.post(["/api/admin/categories/reset", "/admin/categories/reset"], adminAuth, async (req, res) => {
-  inMemoryCategories = [...DEFAULT_CATEGORIES];
-  deletedCategorySlugs.clear();
-  persistCategoriesToDisk(inMemoryCategories);
-
-  // Sync defaults to Supabase
   try {
+    deletedCategorySlugs.clear();
+    const seedRows = DEFAULT_CATEGORIES.map((c, idx) => ({
+      ...c,
+      display_order: idx
+    }));
+    inMemoryCategories = [...seedRows];
+    persistCategoriesToDisk(inMemoryCategories);
+
     const supabase = initServerSupabase();
     if (supabase) {
-      await supabase.from('categories').upsert(DEFAULT_CATEGORIES, { onConflict: 'id' });
+      await supabase.from('categories').delete().neq('id', '___nonexistent___');
+      const { error: upsertErr } = await supabase.from('categories').upsert(seedRows, { onConflict: 'id' });
+      if (upsertErr) {
+        console.error("Supabase category reset error:", upsertErr);
+        return res.status(500).json({ error: upsertErr.message || "Failed to reset categories in Supabase" });
+      }
     }
-  } catch (e) {}
+    await saveCategoriesMeta(supabase, true);
 
-  res.json(inMemoryCategories);
+    return res.json(inMemoryCategories);
+  } catch (e: any) {
+    console.error("Category reset exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to reset categories" });
+  }
 });
 
 app.get(["/api/admin/customers", "/admin/customers"], adminAuth, async (req, res) => {

@@ -1,55 +1,84 @@
 import React, { useState } from 'react';
 import { useCollection } from '../../../context/CollectionContext';
-import { Pencil, Trash2, Plus, Loader2 } from 'lucide-react';
+import { Pencil, Trash2, Plus, Loader2, RotateCcw, AlertCircle } from 'lucide-react';
 import { AdminModal } from '../shared/AdminModal';
 import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
 import { AdminStatCard } from '../shared/AdminStatCard';
 
 export const AdminCategories: React.FC = () => {
-  const { categories, addCategory, updateCategory, removeCategory, resetCategoriesToDefault } = useCollection();
-  
+  const { categories, addCategory, updateCategory, removeCategory, clearAllCategories, resetCategoriesToDefault } = useCollection();
+
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
+  const [isRestoring, setIsRestoring] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [editingCat, setEditingCat] = useState<any>(null);
+  const [slugTouched, setSlugTouched] = useState(false);
   const [formData, setFormData] = useState({ name: '', slug: '', description: '' });
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Custom confirmation modals state
   const [confirmDeleteCat, setConfirmDeleteCat] = useState<any>(null);
   const [isConfirmClearAllOpen, setIsConfirmClearAllOpen] = useState(false);
 
+  const toSlug = (val: string) =>
+    val
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+
   const handleOpenModal = (cat: any = null) => {
+    setActionError(null);
     if (cat) {
       setEditingCat(cat);
+      setSlugTouched(true);
       setFormData({ name: cat.name, slug: cat.slug, description: cat.description || '' });
     } else {
       setEditingCat(null);
+      setSlugTouched(false);
       setFormData({ name: '', slug: '', description: '' });
     }
     setIsModalOpen(true);
   };
 
+  const handleNameChange = (name: string) => {
+    setFormData((prev) => ({
+      ...prev,
+      name,
+      slug: slugTouched ? prev.slug : toSlug(name)
+    }));
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
+    setActionError(null);
     try {
+      const cleanSlug = toSlug(formData.slug || formData.name);
       if (editingCat) {
         await updateCategory({
           ...editingCat,
-          ...formData,
+          name: formData.name.trim(),
+          slug: cleanSlug,
+          description: formData.description.trim(),
           oldSlug: editingCat.slug
         });
       } else {
         await addCategory({
-          id: `cat-${Date.now()}`,
-          ...formData
+          id: `cat-${cleanSlug || Date.now()}-${Date.now()}`,
+          name: formData.name.trim(),
+          slug: cleanSlug,
+          description: formData.description.trim()
         });
       }
       setIsModalOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save category:", err);
+      setActionError(err?.message || "Failed to save category to Supabase.");
     } finally {
       setIsSaving(false);
     }
@@ -58,22 +87,44 @@ export const AdminCategories: React.FC = () => {
   const executeDelete = async () => {
     if (!confirmDeleteCat) return;
     setDeletingId(confirmDeleteCat.id);
+    setActionError(null);
     try {
       await removeCategory(confirmDeleteCat.id, confirmDeleteCat.slug);
       setConfirmDeleteCat(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to delete category:", err);
+      setActionError(err?.message || `Failed to delete "${confirmDeleteCat.name}" from Supabase.`);
+      setConfirmDeleteCat(null);
     } finally {
       setDeletingId(null);
     }
   };
 
   const executeClearAll = async () => {
-    setIsConfirmClearAllOpen(false);
+    setIsClearing(true);
+    setActionError(null);
+    try {
+      await clearAllCategories();
+      setIsConfirmClearAllOpen(false);
+    } catch (err: any) {
+      console.error("Failed to clear categories:", err);
+      setActionError(err?.message || "Failed to clear categories from Supabase.");
+      setIsConfirmClearAllOpen(false);
+    } finally {
+      setIsClearing(false);
+    }
+  };
+
+  const handleRestoreDefaults = async () => {
+    setIsRestoring(true);
+    setActionError(null);
     try {
       await resetCategoriesToDefault();
-    } catch (err) {
-      console.error("Failed to clear categories:", err);
+    } catch (err: any) {
+      console.error("Failed to restore categories:", err);
+      setActionError(err?.message || "Failed to restore default categories.");
+    } finally {
+      setIsRestoring(false);
     }
   };
 
@@ -93,7 +144,17 @@ export const AdminCategories: React.FC = () => {
             organize navigation categories and studio collections
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {categories.length === 0 && (
+            <button
+              onClick={handleRestoreDefaults}
+              disabled={isRestoring}
+              className="px-4 py-2 text-[10px] font-micro uppercase tracking-widest text-gray-700 hover:bg-gray-100 border border-gray-200 rounded-full transition-colors flex items-center gap-1.5 disabled:opacity-50"
+            >
+              {isRestoring ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              Restore Defaults
+            </button>
+          )}
           {categories.length > 0 && (
             <button 
               onClick={() => setIsConfirmClearAllOpen(true)} 
@@ -112,11 +173,21 @@ export const AdminCategories: React.FC = () => {
         </div>
       </div>
 
+      {actionError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <AdminStatCard label="Total Categories" value={categories.length} subValue="Organized departments" />
         <AdminStatCard label="Filtered Matches" value={filteredCategories.length} subValue="Active search view" />
-        <AdminStatCard label="Navigation Scope" value="Live Store" subValue="Header & footer synced" />
+        <AdminStatCard label="Navigation Scope" value="Live Store" subValue="Synced with Supabase" />
       </div>
 
       {/* Search Bar */}
@@ -198,7 +269,7 @@ export const AdminCategories: React.FC = () => {
               required 
               type="text" 
               value={formData.name} 
-              onChange={e => setFormData({ ...formData, name: e.target.value })} 
+              onChange={e => handleNameChange(e.target.value)} 
               className="w-full border border-gray-200 rounded-xl p-3 outline-none focus:border-[var(--border-admin)] text-xs text-gray-900 bg-gray-50/50" 
               placeholder="e.g. Earrings"
             />
@@ -208,7 +279,10 @@ export const AdminCategories: React.FC = () => {
             <input 
               type="text" 
               value={formData.slug} 
-              onChange={e => setFormData({ ...formData, slug: e.target.value.toLowerCase().replace(/\s+/g, '-') })} 
+              onChange={e => {
+                setSlugTouched(true);
+                setFormData({ ...formData, slug: e.target.value.toLowerCase().replace(/\s+/g, '-') });
+              }} 
               placeholder="e.g. earrings" 
               className="w-full border border-gray-200 rounded-xl p-3 outline-none focus:border-[var(--border-admin)] text-xs text-gray-900 bg-gray-50/50 font-mono" 
             />
@@ -223,6 +297,12 @@ export const AdminCategories: React.FC = () => {
               placeholder="Describe this category's aesthetic or contents..."
             />
           </div>
+
+          {actionError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs">
+              {actionError}
+            </div>
+          )}
 
           <div className="pt-4 border-t border-gray-100 flex gap-3">
             <button
@@ -250,7 +330,7 @@ export const AdminCategories: React.FC = () => {
         onClose={() => setConfirmDeleteCat(null)}
         onConfirm={executeDelete}
         title={`delete "${confirmDeleteCat?.name}"?`}
-        message="This category will be permanently removed. Products currently under this category will remain, but will need to be reassigned."
+        message="This category will be permanently removed from Supabase and your storefront. Products currently under this category will remain, but will need to be reassigned."
         confirmLabel="Delete Category"
         isDestructive={true}
         loading={!!deletingId}
@@ -261,10 +341,11 @@ export const AdminCategories: React.FC = () => {
         isOpen={isConfirmClearAllOpen}
         onClose={() => setIsConfirmClearAllOpen(false)}
         onConfirm={executeClearAll}
-        title="reset all categories?"
-        message="Are you sure you want to reset all categories back to default studio presets? Custom created categories will be removed."
-        confirmLabel="Reset to Default"
+        title="clear all categories?"
+        message="Are you sure you want to remove all categories from Supabase and your storefront? You can restore studio defaults or create new categories anytime."
+        confirmLabel="Clear All"
         isDestructive={true}
+        loading={isClearing}
       />
     </div>
   );

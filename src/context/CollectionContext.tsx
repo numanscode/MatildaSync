@@ -8,6 +8,7 @@ import {
   deleteAdminProduct, 
   saveAdminCategory, 
   deleteAdminCategory, 
+  clearAllAdminCategories,
   resetAdminCategories,
   getLocalDeletedProductIds
 } from '../lib/adminApi';
@@ -37,10 +38,11 @@ interface CollectionContextType {
 
   // Category / Type Management
   categories: CategoryOption[];
-  addCategory: (cat: CategoryOption) => void;
-  updateCategory: (cat: CategoryOption) => void;
-  removeCategory: (catId: string) => void;
-  resetCategoriesToDefault: () => void;
+  addCategory: (cat: CategoryOption) => Promise<void>;
+  updateCategory: (cat: CategoryOption) => Promise<void>;
+  removeCategory: (catId: string, catSlug?: string) => Promise<void>;
+  clearAllCategories: () => Promise<void>;
+  resetCategoriesToDefault: () => Promise<void>;
 
   // Cart
   cart: CartItem[];
@@ -93,11 +95,7 @@ const DEFAULT_CATEGORIES: CategoryOption[] = [
   { id: 'cat-nose-rings', name: 'Nose Rings', slug: 'nose-rings', description: 'No-piercing clip-on and traditional Marathi nose rings.' },
   { id: 'cat-bangles', name: 'Bangles', slug: 'bangles', description: 'Hand-painted broad and slim glossy enamel bangles.' },
   { id: 'cat-cuffs', name: 'Cuffs', slug: 'cuffs', description: 'Sculptural spiral, arm, and snail-inspired cuffs.' },
-  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' },
-  { id: 'cat-jewelry', name: 'Jewelry', slug: 'jewelry', description: 'Solid 925 sterling silver jewelry forged in the valley.' },
-  { id: 'cat-ceramics', name: 'Ceramics', slug: 'ceramics', description: 'Handcrafted ceramic vessels and studio wares.' },
-  { id: 'cat-apparel', name: 'Apparel', slug: 'apparel', description: 'Curated studio garments and everyday textiles.' },
-  { id: 'cat-editorial', name: 'Editorial', slug: 'editorial', description: 'Artisanal publications, zines, and valley prints.' }
+  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' }
 ];
 
 function areProductListsEqual(a: Product[], b: Product[]): boolean {
@@ -210,7 +208,16 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch {}
     return DEFAULT_CATALOG;
   });
-  const [categories, setCategories] = useState<CategoryOption[]>(() => DEFAULT_CATEGORIES);
+  const [categories, setCategories] = useState<CategoryOption[]>(() => {
+    try {
+      const saved = localStorage.getItem('matilda_categories');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return DEFAULT_CATEGORIES;
+  });
   const [isManagementOpen, setIsManagementOpen] = useState<boolean>(false);
 
   const isRefreshingRef = useRef(false);
@@ -288,14 +295,14 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
       }
 
-      // 2. Fetch Categories from backend
+      // 2. Fetch Categories from backend / Supabase
       try {
         const fetchedCats = await fetchPublicCategories();
-        if (Array.isArray(fetchedCats) && fetchedCats.length > 0) {
+        if (Array.isArray(fetchedCats)) {
           setCategories((prev) => {
             if (
               prev.length === fetchedCats.length &&
-              prev.every((c, idx) => c.id === fetchedCats[idx].id && c.name === fetchedCats[idx].name && c.slug === fetchedCats[idx].slug)
+              prev.every((c, idx) => c.id === fetchedCats[idx].id && c.name === fetchedCats[idx].name && c.slug === fetchedCats[idx].slug && (c.description || '') === (fetchedCats[idx].description || ''))
             ) {
               return prev;
             }
@@ -373,56 +380,99 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, [wishlistIds]);
 
   const addCategory = async (newCat: CategoryOption) => {
-    const slug = (newCat.slug || newCat.name).toLowerCase().trim().replace(/\s+/g, '-');
+    const slug = (newCat.slug || newCat.name)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `cat-${Date.now()}`;
     const formatted = { ...newCat, slug };
+    const saved = await saveAdminCategory(formatted, false);
+    const finalCat: CategoryOption = {
+      id: saved?.id || formatted.id,
+      name: saved?.name || formatted.name,
+      slug: saved?.slug || formatted.slug,
+      description: saved?.description ?? formatted.description ?? ''
+    };
     setCategories((prev) => {
-      if (prev.some((c) => c.slug === formatted.slug || c.id === formatted.id)) return prev;
-      return [...prev, formatted];
+      const filtered = prev.filter((c) => c.slug !== finalCat.slug && c.id !== finalCat.id);
+      return [...filtered, finalCat];
     });
-    await saveAdminCategory(formatted, false);
   };
 
   const updateCategory = async (updatedCat: CategoryOption) => {
     const oldSlug = (updatedCat.oldSlug || updatedCat.slug || '').toLowerCase().trim();
-    const newSlug = (updatedCat.slug || updatedCat.name).toLowerCase().trim().replace(/\s+/g, '-');
+    const newSlug = (updatedCat.slug || updatedCat.name)
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || oldSlug || `cat-${Date.now()}`;
     const formatted = { ...updatedCat, slug: newSlug };
 
-    setCategories((prev) => prev.map((c) => (c.id === updatedCat.id || c.id === formatted.id || c.slug === oldSlug || c.slug === newSlug ? formatted : c)));
+    const saved = await saveAdminCategory(formatted, true);
+    const finalCat: CategoryOption = {
+      id: saved?.id || formatted.id,
+      name: saved?.name || formatted.name,
+      slug: saved?.slug || formatted.slug,
+      description: saved?.description ?? formatted.description ?? ''
+    };
 
-    if (oldSlug && oldSlug !== newSlug) {
+    setCategories((prev) =>
+      prev.map((c) =>
+        c.id === updatedCat.id || c.id === finalCat.id || c.slug === oldSlug || c.slug === finalCat.slug
+          ? finalCat
+          : c
+      )
+    );
+
+    if (oldSlug && oldSlug !== finalCat.slug) {
       setProducts((prev) => prev.map((p) => {
         const pCat = (p.category || '').toLowerCase().trim();
-        if (pCat === oldSlug || pCat === formatted.id.toLowerCase()) {
-          return { ...p, category: newSlug };
+        if (pCat === oldSlug || pCat === finalCat.id.toLowerCase()) {
+          return { ...p, category: finalCat.slug };
         }
         return p;
       }));
     }
-
-    await saveAdminCategory(formatted, true);
   };
 
   const removeCategory = async (catId: string, catSlug?: string) => {
     const targetCat = categories.find((c) => c.id === catId || c.slug === catId || (catSlug && c.slug === catSlug));
-    const targetSlug = catSlug || targetCat?.slug || catId.replace(/^cat-/, '').toLowerCase().trim();
+    const targetSlug = (catSlug || targetCat?.slug || catId.replace(/^cat-/, '')).toLowerCase().trim();
     const targetId = targetCat?.id || catId;
 
+    const prevCategories = categories;
     setCategories((prev) => prev.filter((c) => c.id !== targetId && c.id !== catId && c.slug !== targetSlug && c.slug !== targetId.toLowerCase()));
-    setProducts((prev) => prev.map((p) => {
-      const pCat = (p.category || '').toLowerCase().trim();
-      if (pCat === targetSlug || pCat === targetId.toLowerCase() || pCat === `cat-${targetSlug}`) {
-        return { ...p, category: 'general' };
-      }
-      return p;
-    }));
 
-    await deleteAdminCategory(targetId, targetSlug);
-    window.dispatchEvent(new Event('matilda-catalogue-updated'));
+    try {
+      await deleteAdminCategory(targetId, targetSlug);
+      setProducts((prev) => prev.map((p) => {
+        const pCat = (p.category || '').toLowerCase().trim();
+        if (pCat === targetSlug || pCat === targetId.toLowerCase() || pCat === `cat-${targetSlug}`) {
+          return { ...p, category: 'general' };
+        }
+        return p;
+      }));
+      window.dispatchEvent(new Event('matilda-catalogue-updated'));
+    } catch (err) {
+      setCategories(prevCategories);
+      throw err;
+    }
+  };
+
+  const clearAllCategories = async () => {
+    const prevCategories = categories;
+    setCategories([]);
+    try {
+      await clearAllAdminCategories();
+    } catch (err) {
+      setCategories(prevCategories);
+      throw err;
+    }
   };
 
   const resetCategoriesToDefault = async () => {
-    setCategories([]);
-    await resetAdminCategories();
+    const restored = await resetAdminCategories();
+    setCategories(restored);
   };
 
   // Global Keypress listener for secret sequence "dapmat"
@@ -683,6 +733,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       addCategory,
       updateCategory,
       removeCategory,
+      clearAllCategories,
       resetCategoriesToDefault,
       cart,
       addToCart,
