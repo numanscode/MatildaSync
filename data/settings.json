@@ -1,5 +1,10 @@
 {
   "store_name": "matilda.",
   "announcement": "Free shipping on all prepaid orders",
-  "currency": "₹"
+  "currency": "₹",
+  "sale_active": false,
+  "sale_text": "END OF SEASON SALE: UP TO 50% OFF",
+  "sale_discount_percent": 0,
+  "sale_type": "percentage",
+  "sale_discount_amount": 0
 }

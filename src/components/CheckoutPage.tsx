@@ -3,8 +3,9 @@ import { useCollection } from '../context/CollectionContext';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Copy, Check, UploadCloud, Truck, Loader2, QrCode, Banknote, ShieldCheck, AlertCircle } from 'lucide-react';
 import { lookupPincode, calculateDelhiveryShipping, ShippingCalculation } from '../lib/shipping';
-import { submitOrder, getSupabase } from '../lib/supabaseClient';
-import { uploadFileToStorage } from '../lib/adminApi';
+import { submitOrder } from '../lib/supabaseClient';
+import { uploadFileToStorage, fetchStoreSettings, fetchAdminPromos } from '../lib/adminApi';
+import { subscribeToSync } from '../lib/syncChannel';
 import { motion } from 'motion/react';
 
 export const CheckoutPage: React.FC = () => {
@@ -48,70 +49,49 @@ export const CheckoutPage: React.FC = () => {
   
   useEffect(() => {
     if (isCartOpen) setIsCartOpen(false);
+  }, [isCartOpen, setIsCartOpen]);
 
-    // Fetch store settings from Backend API & Supabase with graceful fallback
-    const loadSettings = async () => {
+  useEffect(() => {
+    const loadSettingsAndPromos = async () => {
       try {
-        const res = await fetch('/api/store/settings');
-        if (res.ok) {
-          const settingsObj = await res.json();
-          if (settingsObj.sale_active === 'true' || settingsObj.sale_active === true) {
-            setSaleActive(true);
-            setSaleDiscountPercent(Number(settingsObj.sale_discount_percent) || 0);
-            if (settingsObj.sale_type) setSaleType(settingsObj.sale_type);
-            if (settingsObj.sale_discount_amount) setSaleDiscountAmount(Number(settingsObj.sale_discount_amount) || 0);
-          }
-          if (settingsObj.promos) {
-            try {
-              const parsed = typeof settingsObj.promos === 'string' ? JSON.parse(settingsObj.promos) : settingsObj.promos;
-              setAvailablePromos(parsed);
-            } catch(e) {}
-          }
-          return;
+        const [settingsObj, promosList] = await Promise.all([
+          fetchStoreSettings(),
+          fetchAdminPromos()
+        ]);
+        setSaleActive(settingsObj.sale_active);
+        setSaleDiscountPercent(Number(settingsObj.sale_discount_percent) || 0);
+        setSaleType(settingsObj.sale_type || 'percentage');
+        setSaleDiscountAmount(Number(settingsObj.sale_discount_amount) || 0);
+        if (Array.isArray(promosList)) {
+          setAvailablePromos(promosList);
+          setAppliedPromo((prev: any) => {
+            if (!prev) return prev;
+            const latest = promosList.find(
+              (p: any) => String(p.code || '').toUpperCase() === String(prev.code || '').toUpperCase() && p.is_active !== false
+            );
+            return latest || null;
+          });
         }
-      } catch (e) {}
-
-      // Direct Supabase fallback
-      try {
-        const client = getSupabase();
-        const { data: storeData } = await client.from('store_settings').select('*');
-        if (Array.isArray(storeData)) {
-          const saleRow = storeData.find(s => s.id === 'sale' || s.id === 'current');
-          if (saleRow && (saleRow.sale_active === 'true' || saleRow.sale_active === true)) {
-            setSaleActive(true);
-            setSaleDiscountPercent(Number(saleRow.sale_discount_percent) || 0);
-            if (saleRow.sale_type) setSaleType(saleRow.sale_type);
-            if (saleRow.sale_discount_amount) setSaleDiscountAmount(Number(saleRow.sale_discount_amount) || 0);
-          }
-          const promoRow = storeData.find(s => s.id === 'promos');
-          if (promoRow && promoRow.promo_codes) {
-            const parsed = typeof promoRow.promo_codes === 'string' ? JSON.parse(promoRow.promo_codes) : promoRow.promo_codes;
-            setAvailablePromos(parsed);
-          }
-        }
-      } catch (e) {}
-
-      // Local fallback for store settings
-      try {
-        const localSettings = localStorage.getItem('matilda_store_settings');
-        if (localSettings) {
-          const d = JSON.parse(localSettings);
-          if (d.sale_active === 'true' || d.sale_active === true) {
-            setSaleActive(true);
-            setSaleDiscountPercent(Number(d.sale_discount_percent) || 0);
-            if (d.sale_type) setSaleType(d.sale_type);
-            if (d.sale_discount_amount) setSaleDiscountAmount(Number(d.sale_discount_amount) || 0);
-          }
-        }
-        const localPromos = localStorage.getItem('matilda_promos');
-        if (localPromos) {
-          setAvailablePromos(JSON.parse(localPromos));
-        }
-      } catch(e) {}
+      } catch (e) {
+        console.warn('Checkout settings/promos load notice:', e);
+      }
     };
 
-    loadSettings();
-  }, [isCartOpen, setIsCartOpen]);
+    loadSettingsAndPromos();
+
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'SETTINGS_UPDATED' || msg.type === 'PROMOS_UPDATED') {
+        loadSettingsAndPromos();
+      }
+    });
+    const onFocus = () => loadSettingsAndPromos();
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -176,7 +156,9 @@ export const CheckoutPage: React.FC = () => {
       return;
     }
 
-    const validPromo = availablePromos.find(p => p.code.toLowerCase() === promoCodeInput.trim().toLowerCase() && p.is_active);
+    const validPromo = availablePromos.find(
+      (p) => String(p.code || '').toUpperCase().trim() === promoCodeInput.trim().toUpperCase() && p.is_active !== false
+    );
     if (validPromo) {
       setAppliedPromo(validPromo);
       setPromoCodeInput('');
@@ -207,37 +189,38 @@ export const CheckoutPage: React.FC = () => {
       activeDiscountLabel = `GLOBAL SALE (₹${saleDiscountAmount} OFF)`;
     }
   } else if (appliedPromo) {
+    const isTargetMatch = (item: any) => {
+      if (appliedPromo.target_type !== 'specific' || !Array.isArray(appliedPromo.target_products)) return true;
+      const targets = appliedPromo.target_products.map((t: any) => String(t).trim().toLowerCase());
+      return targets.includes(String(item.product.id || '').toLowerCase()) ||
+             targets.includes(String(item.product.slug || '').toLowerCase());
+    };
 
-    let eligibleTotal = itemsSubtotal;
-    let eligibleItemsCount = cart.reduce((acc, item) => acc + item.quantity, 0);
+    const eligibleCartItems = cart.filter(isTargetMatch);
+    const eligibleTotal = eligibleCartItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+    const eligibleItemsCount = eligibleCartItems.reduce((sum, item) => sum + item.quantity, 0);
 
-    if (appliedPromo.target_type === 'specific' && Array.isArray(appliedPromo.target_products)) {
-      eligibleTotal = cart
-        .filter(item => appliedPromo.target_products!.includes(item.product.id))
-        .reduce((sum, item) => sum + item.product.price * item.quantity, 0);
-      eligibleItemsCount = cart
-        .filter(item => appliedPromo.target_products!.includes(item.product.id))
-        .reduce((sum, item) => sum + item.quantity, 0);
-    }
+    const pct = Number(appliedPromo.discount_percentage) || 0;
+    const fixedAmt = Number(appliedPromo.discount_amount) || 0;
 
     if (!appliedPromo.discount_type || appliedPromo.discount_type === 'percentage') {
-      discountAmount = eligibleTotal * (appliedPromo.discount_percentage / 100);
-      activeDiscountLabel = `${appliedPromo.code} (${appliedPromo.discount_percentage}% OFF)`;
+      discountAmount = eligibleTotal * (pct / 100);
+      activeDiscountLabel = `${appliedPromo.code} (${pct}% OFF)`;
     } else if (appliedPromo.discount_type === 'fixed') {
-      discountAmount = Math.min(eligibleTotal, appliedPromo.discount_amount);
-      activeDiscountLabel = `${appliedPromo.code} (₹${appliedPromo.discount_amount} OFF)`;
+      discountAmount = Math.min(eligibleTotal, fixedAmt);
+      activeDiscountLabel = `${appliedPromo.code} (₹${fixedAmt} OFF)`;
     } else if (appliedPromo.discount_type === 'bogo') {
-      const buyQty = appliedPromo.bogo_buy || 1;
-      const getQty = appliedPromo.bogo_get || 1;
-      let freeItems = Math.floor(eligibleItemsCount / (buyQty + getQty)) * getQty;
+      const buyQty = Math.max(1, Number(appliedPromo.bogo_buy) || 1);
+      const getQty = Math.max(1, Number(appliedPromo.bogo_get) || 1);
+      const freeItems = Math.floor(eligibleItemsCount / (buyQty + getQty)) * getQty;
       
-      let eligibleItems = cart.filter(item => 
-        appliedPromo.target_type === 'specific' ? appliedPromo.target_products!.includes(item.product.id) : true
-      ).flatMap(item => Array(item.quantity).fill(item.product.price)).sort((a, b) => a - b);
+      const eligiblePrices = eligibleCartItems
+        .flatMap(item => Array(item.quantity).fill(item.product.price))
+        .sort((a, b) => a - b);
 
       let bogoDiscount = 0;
-      for (let i = 0; i < freeItems && i < eligibleItems.length; i++) {
-        bogoDiscount += eligibleItems[i];
+      for (let i = 0; i < freeItems && i < eligiblePrices.length; i++) {
+        bogoDiscount += eligiblePrices[i];
       }
       discountAmount = bogoDiscount;
       activeDiscountLabel = `${appliedPromo.code} (BOGO APPLIED)`;

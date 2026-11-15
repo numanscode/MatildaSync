@@ -140,7 +140,7 @@ function checkLoginRateLimit(ip: string): boolean {
   return true;
 }
 
-// High-Performance In-Memory Settings Cache (30s TTL)
+// High-Performance In-Memory Settings Cache (kept invalidated on writes)
 let cachedSettings: Record<string, any> | null = null;
 let settingsCacheExpiry = 0;
 
@@ -175,13 +175,49 @@ const ORDERS_STORAGE_PATHS = [
   path.join('/tmp', 'matilda_orders.json')
 ];
 
+const DELETED_ORDERS_STORAGE_PATHS = [
+  path.join(process.cwd(), 'data', 'deleted_orders.json'),
+  path.join('/tmp', 'matilda_deleted_orders.json')
+];
+
+function loadPersistedDeletedOrders(): Set<string> {
+  for (const fp of DELETED_ORDERS_STORAGE_PATHS) {
+    try {
+      if (fs.existsSync(fp)) {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (Array.isArray(parsed)) return new Set(parsed.map((x: any) => String(x)));
+      }
+    } catch (e) {}
+  }
+  return new Set();
+}
+
+function persistDeletedOrdersToDisk(set: Set<string>) {
+  for (const fp of DELETED_ORDERS_STORAGE_PATHS) {
+    try {
+      const dir = path.dirname(fp);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(fp, JSON.stringify(Array.from(set), null, 2), 'utf-8');
+    } catch (e) {}
+  }
+}
+
+const deletedOrderIds = loadPersistedDeletedOrders();
+
+function isOrderDeleted(o: any): boolean {
+  if (!o) return true;
+  const oid = String(o.id || '').trim();
+  const oNum = String(o.order_number || '').trim();
+  return (oid !== '' && deletedOrderIds.has(oid)) || (oNum !== '' && deletedOrderIds.has(oNum));
+}
+
 function loadPersistedOrders(): any[] {
   for (const fp of ORDERS_STORAGE_PATHS) {
     try {
       if (fs.existsSync(fp)) {
         const raw = fs.readFileSync(fp, 'utf-8');
         const list = JSON.parse(raw);
-        if (Array.isArray(list) && list.length > 0) return list;
+        if (Array.isArray(list)) return list.filter(o => !isOrderDeleted(o));
       }
     } catch (e) {}
   }
@@ -201,28 +237,77 @@ function persistOrdersToDisk(orders: any[]) {
 // In-Memory Order Store with durable disk persistence across restarts & serverless invocations
 let inMemoryOrders: any[] = loadPersistedOrders();
 
+// --- Persistent Customers Blacklist Registry ---
+const CUSTOMERS_STORAGE_PATHS = [
+  path.join(process.cwd(), 'data', 'customers.json'),
+  path.join('/tmp', 'matilda_customers.json')
+];
+
+function loadPersistedCustomers(): any[] {
+  for (const fp of CUSTOMERS_STORAGE_PATHS) {
+    try {
+      if (fs.existsSync(fp)) {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+  }
+  return [];
+}
+
+function persistCustomersToDisk(customers: any[]) {
+  for (const fp of CUSTOMERS_STORAGE_PATHS) {
+    try {
+      const dir = path.dirname(fp);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(fp, JSON.stringify(customers, null, 2), 'utf-8');
+    } catch (e) {}
+  }
+}
+
+let inMemoryCustomers: any[] = loadPersistedCustomers();
+
 // --- Persistent Settings & Multi-Tier Storage ---
 const SETTINGS_STORAGE_PATHS = [
   path.join(process.cwd(), 'data', 'settings.json'),
   path.join('/tmp', 'matilda_settings.json')
 ];
 
-function loadPersistedSettings(): Record<string, any> {
-  const defaults = {
+function getDefaultSettings(): Record<string, any> {
+  return {
     store_name: "matilda.",
     announcement: "Free shipping on all prepaid orders",
-    currency: "₹"
+    currency: "₹",
+    sale_active: false,
+    sale_text: "END OF SEASON SALE: UP TO 50% OFF",
+    sale_discount_percent: 0,
+    sale_type: "percentage",
+    sale_discount_amount: 0
   };
+}
+
+function normalizeSettingsObject(raw: Record<string, any>): Record<string, any> {
+  const merged: Record<string, any> = { ...getDefaultSettings(), ...raw };
+  delete merged['null'];
+  delete merged['undefined'];
+  const saleActiveRaw = merged.sale_active;
+  merged.sale_active = saleActiveRaw === true || saleActiveRaw === 'true';
+  merged.sale_text = String(merged.sale_text ?? merged.sale_title ?? getDefaultSettings().sale_text);
+  merged.sale_type = String(merged.sale_type ?? merged.sale_discount_type ?? 'percentage');
+  merged.sale_discount_percent = Number(merged.sale_discount_percent ?? 0) || 0;
+  merged.sale_discount_amount = Number(merged.sale_discount_amount ?? 0) || 0;
+  return merged;
+}
+
+function loadPersistedSettings(): Record<string, any> {
+  const defaults = getDefaultSettings();
   for (const fp of SETTINGS_STORAGE_PATHS) {
     try {
       if (fs.existsSync(fp)) {
         const raw = fs.readFileSync(fp, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          const merged: Record<string, any> = { ...defaults, ...parsed };
-          delete merged['null'];
-          delete merged['undefined'];
-          return merged;
+          return normalizeSettingsObject(parsed);
         }
       }
     } catch (e) {}
@@ -253,10 +338,38 @@ const DEFAULT_PROMOS = [
     code: 'WELCOME10',
     discount_type: 'percentage',
     discount_percentage: 10,
+    discount_amount: 0,
+    bogo_buy: 1,
+    bogo_get: 1,
     target_type: 'global',
+    target_products: [],
     is_active: true
   }
 ];
+
+function sanitizePromo(p: any) {
+  const code = String(p?.code || '').toUpperCase().trim();
+  const discount_type = ['percentage', 'fixed', 'bogo'].includes(String(p?.discount_type || '').toLowerCase())
+    ? String(p.discount_type).toLowerCase()
+    : 'percentage';
+  return {
+    code,
+    discount_type,
+    discount_percentage: Math.max(0, Math.min(100, Number(p?.discount_percentage ?? 0) || 0)),
+    discount_amount: Math.max(0, Number(p?.discount_amount ?? 0) || 0),
+    bogo_buy: Math.max(1, Number(p?.bogo_buy ?? 1) || 1),
+    bogo_get: Math.max(1, Number(p?.bogo_get ?? 1) || 1),
+    target_type: p?.target_type === 'specific' ? 'specific' : 'global',
+    target_products: Array.isArray(p?.target_products)
+      ? p.target_products.map((x: any) => String(x).trim()).filter(Boolean)
+      : (typeof p?.target_products === 'string'
+        ? p.target_products.split(',').map((x: string) => x.trim()).filter(Boolean)
+        : []),
+    is_active: p?.is_active !== false
+  };
+}
+
+let promosInitialized = false;
 
 function loadPersistedPromos(): any[] {
   for (const fp of PROMOS_STORAGE_PATHS) {
@@ -264,14 +377,22 @@ function loadPersistedPromos(): any[] {
       if (fs.existsSync(fp)) {
         const raw = fs.readFileSync(fp, 'utf-8');
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          promosInitialized = true;
+          return parsed.filter((p: any) => p && p.code).map(sanitizePromo);
+        }
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.list)) {
+          promosInitialized = Boolean(parsed.initialized ?? true);
+          return parsed.list.filter((p: any) => p && p.code).map(sanitizePromo);
+        }
       }
     } catch (e) {}
   }
-  return [...DEFAULT_PROMOS];
+  return promosInitialized ? [] : [...DEFAULT_PROMOS];
 }
 
 function persistPromosToDisk(promos: any[]) {
+  promosInitialized = true;
   for (const fp of PROMOS_STORAGE_PATHS) {
     try {
       const dir = path.dirname(fp);
@@ -984,7 +1105,142 @@ async function adjustStockForOrderedItems(itemsData: any, sign: -1 | 1) {
       console.warn("Supabase stock adjustment notice:", e);
     }
   }
+  lastProductsFetchTime = 0;
   persistProductsToDisk(inMemoryProducts);
+}
+
+// --- Authoritative Store Settings & Promos Readers ---
+async function fetchAuthoritativeSettings(): Promise<Record<string, any>> {
+  let mergedSettings: Record<string, any> = { ...getDefaultSettings(), ...loadPersistedSettings(), ...inMemorySettings };
+
+  try {
+    const supabase = initServerSupabase();
+    if (supabase) {
+      const { data: rows, error } = await withTimeoutServer(
+        supabase.from('store_settings').select('*'),
+        2500,
+        { data: null, error: null } as any
+      );
+      if (!error && Array.isArray(rows) && rows.length > 0) {
+        // 1. First read store_config / all / individual setting_* keys
+        rows.forEach((item: any) => {
+          if (!item) return;
+          if (item.id === 'categories_meta' || item.id === 'promos' || item.id === 'promos_meta' || item.id === 'orders_meta' || item.key === 'promos' || item.key === 'categories_meta') {
+            return;
+          }
+          if ((item.id === 'store_all' || item.id === 'all' || item.key === 'all') && item.value && typeof item.value === 'object') {
+            Object.assign(mergedSettings, item.value);
+          } else if (item.key && typeof item.key === 'string' && item.key !== 'sale' && item.key !== 'null' && item.key !== 'undefined' && item.value !== undefined && item.value !== null) {
+            mergedSettings[item.key] = item.value;
+          }
+        });
+
+        // 2. Apply authoritative 'sale' row (supports both typed columns and value JSONB)
+        const saleRow = rows.find((item: any) => item && (item.id === 'sale' || item.id === 'current' || item.key === 'sale'));
+        if (saleRow) {
+          const valObj = (saleRow.value && typeof saleRow.value === 'object' && !Array.isArray(saleRow.value)) ? saleRow.value : {};
+          if (valObj.sale_active !== undefined) {
+            mergedSettings.sale_active = valObj.sale_active === true || valObj.sale_active === 'true';
+          } else if (saleRow.sale_active !== undefined && saleRow.sale_active !== null) {
+            mergedSettings.sale_active = Boolean(saleRow.sale_active);
+          }
+
+          if (valObj.sale_text !== undefined) {
+            mergedSettings.sale_text = String(valObj.sale_text);
+          } else if (saleRow.sale_title !== undefined && saleRow.sale_title !== null && saleRow.sale_title !== '') {
+            mergedSettings.sale_text = String(saleRow.sale_title);
+          }
+
+          if (valObj.sale_type !== undefined) {
+            mergedSettings.sale_type = String(valObj.sale_type);
+          } else if (saleRow.sale_discount_type) {
+            mergedSettings.sale_type = String(saleRow.sale_discount_type);
+          }
+
+          if (valObj.sale_discount_percent !== undefined) {
+            mergedSettings.sale_discount_percent = Number(valObj.sale_discount_percent) || 0;
+          } else if (saleRow.sale_discount_type !== 'fixed' && saleRow.sale_discount_amount !== undefined && saleRow.sale_discount_amount !== null) {
+            mergedSettings.sale_discount_percent = Number(saleRow.sale_discount_amount) || 0;
+          }
+
+          if (valObj.sale_discount_amount !== undefined) {
+            mergedSettings.sale_discount_amount = Number(valObj.sale_discount_amount) || 0;
+          } else if (saleRow.sale_discount_type === 'fixed' && saleRow.sale_discount_amount !== undefined && saleRow.sale_discount_amount !== null) {
+            mergedSettings.sale_discount_amount = Number(saleRow.sale_discount_amount) || 0;
+          }
+        }
+
+        mergedSettings = normalizeSettingsObject(mergedSettings);
+        inMemorySettings = { ...mergedSettings };
+        cachedSettings = { ...mergedSettings };
+        settingsCacheExpiry = Date.now() + 15000;
+        try {
+          persistSettingsToDisk(inMemorySettings);
+        } catch (e) {}
+      }
+    }
+  } catch (e) {
+    console.warn("Supabase store settings fetch notice:", e);
+  }
+
+  return normalizeSettingsObject(mergedSettings);
+}
+
+async function fetchAuthoritativePromos(): Promise<any[]> {
+  try {
+    const supabase = initServerSupabase();
+    if (supabase) {
+      const { data: rows, error } = await withTimeoutServer(
+        supabase.from('store_settings').select('*').or('id.eq.promos,key.eq.promos'),
+        2500,
+        { data: null, error: null } as any
+      );
+      if (!error && Array.isArray(rows) && rows.length > 0) {
+        const primaryRow = rows.find((r: any) => r?.id === 'promos') || rows[0];
+        const valObj = (primaryRow?.value && typeof primaryRow.value === 'object' && !Array.isArray(primaryRow.value))
+          ? primaryRow.value
+          : null;
+        const isInitialized = Boolean(valObj?.initialized);
+
+        let candidateList: any[] | null = null;
+        if (Array.isArray(primaryRow?.promo_codes) && (primaryRow.promo_codes.length > 0 || isInitialized)) {
+          candidateList = primaryRow.promo_codes;
+        } else if (Array.isArray(valObj?.list) && (valObj.list.length > 0 || isInitialized)) {
+          candidateList = valObj.list;
+        } else if (Array.isArray(primaryRow?.value) && (primaryRow.value.length > 0 || isInitialized)) {
+          candidateList = primaryRow.value;
+        } else {
+          // Check secondary matching row if any
+          for (const r of rows) {
+            if (Array.isArray(r?.promo_codes) && r.promo_codes.length > 0) {
+              candidateList = r.promo_codes;
+              break;
+            }
+            if (r?.value && Array.isArray(r.value.list) && r.value.list.length > 0) {
+              candidateList = r.value.list;
+              break;
+            }
+            if (Array.isArray(r?.value) && r.value.length > 0) {
+              candidateList = r.value;
+              break;
+            }
+          }
+        }
+
+        if (candidateList !== null) {
+          const normalized = candidateList.filter((p: any) => p && p.code).map(sanitizePromo);
+          promosInitialized = true;
+          inMemoryPromos = normalized;
+          persistPromosToDisk(inMemoryPromos);
+          return inMemoryPromos;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("Supabase promos fetch notice:", e);
+  }
+
+  return promosInitialized ? inMemoryPromos : (inMemoryPromos.length > 0 ? inMemoryPromos : loadPersistedPromos());
 }
 
 // Server-authoritative Checkout submission
@@ -1034,6 +1290,25 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
     const rawItemsList = Array.isArray(parsedItems) ? parsedItems : (Array.isArray(parsedItems?.list) ? parsedItems.list : []);
     if (rawItemsList.length === 0) {
       return res.status(400).json({ error: "Your shopping bag is empty." });
+    }
+
+    // Ensure inMemoryProducts has latest products when cache expired (important on serverless cold starts)
+    if (inMemoryProducts.length === 0 || Date.now() - lastProductsFetchTime > PRODUCTS_CACHE_TTL_MS) {
+      try {
+        const supabase = initServerSupabase();
+        if (supabase) {
+          const { data: sbProds } = await withTimeoutServer(
+            supabase.from('products').select('*'),
+            2000,
+            { data: null, error: null } as any
+          );
+          if (Array.isArray(sbProds) && sbProds.length > 0) {
+            const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
+            inMemoryProducts = mapped.filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+            lastProductsFetchTime = Date.now();
+          }
+        }
+      } catch {}
     }
 
     // Recompute authoritative subtotal & verify live variant stock
@@ -1089,7 +1364,7 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
 
     // Authoritative discount calculation (global sale or promo code)
     let authoritativeDiscount = 0;
-    const settingsObj = inMemorySettings || loadPersistedSettings();
+    const settingsObj = await fetchAuthoritativeSettings();
     const saleActive = settingsObj.sale_active === 'true' || settingsObj.sale_active === true;
     const requestedPromo = promo_code || parsedItems?.promo?.code;
     let appliedPromoRecord: any = null;
@@ -1104,17 +1379,17 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
         authoritativeDiscount = authoritativeSubtotal * (pct / 100);
       }
     } else if (requestedPromo) {
-      const promos = inMemoryPromos.length > 0 ? inMemoryPromos : loadPersistedPromos();
+      const promos = await fetchAuthoritativePromos();
       const promo = promos.find((p: any) => p.code?.toLowerCase() === String(requestedPromo).trim().toLowerCase() && p.is_active);
       if (promo) {
         let eligibleTotal = authoritativeSubtotal;
         let eligibleCount = verifiedItemsList.reduce((acc, it) => acc + it.quantity, 0);
         if (promo.target_type === 'specific' && Array.isArray(promo.target_products)) {
           eligibleTotal = verifiedItemsList
-            .filter(it => promo.target_products.includes(it.product.id))
+            .filter(it => promo.target_products.includes(it.product.id) || promo.target_products.includes(it.product.slug))
             .reduce((sum, it) => sum + it.product.price * it.quantity, 0);
           eligibleCount = verifiedItemsList
-            .filter(it => promo.target_products.includes(it.product.id))
+            .filter(it => promo.target_type === 'specific' && (promo.target_products.includes(it.product.id) || promo.target_products.includes(it.product.slug)))
             .reduce((sum, it) => sum + it.quantity, 0);
         }
         if (!promo.discount_type || promo.discount_type === 'percentage') {
@@ -1126,7 +1401,7 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
           const getQty = Number(promo.bogo_get) || 1;
           const freeItems = Math.floor(eligibleCount / (buyQty + getQty)) * getQty;
           const unitPrices = verifiedItemsList
-            .filter(it => promo.target_type === 'specific' ? promo.target_products.includes(it.product.id) : true)
+            .filter(it => promo.target_type === 'specific' ? (promo.target_products.includes(it.product.id) || promo.target_products.includes(it.product.slug)) : true)
             .flatMap(it => Array(it.quantity).fill(it.product.price))
             .sort((a, b) => a - b);
           for (let i = 0; i < freeItems && i < unitPrices.length; i++) {
@@ -1279,6 +1554,7 @@ app.post(["/api/orders/sync", "/orders/sync"], async (req: express.Request, res:
     for (const incoming of orders.slice(0, 10)) {
       const key = String(incoming?.order_number || '').trim().toUpperCase();
       if (!/^MT-[0-9]{4,8}$/.test(key)) continue;
+      if (deletedOrderIds.has(key) || (incoming?.id && deletedOrderIds.has(String(incoming.id)))) continue;
       if (existingMap.has(key)) continue;
 
       const sanitized = {
@@ -1420,12 +1696,12 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
   };
 
   // 1. Search in-memory store
-  const memMatch = inMemoryOrders.find(isMatch);
+  const memMatch = inMemoryOrders.filter(o => !isOrderDeleted(o)).find(isMatch);
   if (memMatch) return memMatch;
 
   // 2. Check fresh disk orders in case updated by seeds or background tasks
   const diskOrders = loadPersistedOrders();
-  const diskMatch = diskOrders.find(isMatch);
+  const diskMatch = diskOrders.filter(o => !isOrderDeleted(o)).find(isMatch);
   if (diskMatch) {
     if (!inMemoryOrders.some(o => o.order_number === diskMatch.order_number || o.id === diskMatch.id)) {
       inMemoryOrders.unshift(diskMatch);
@@ -1453,7 +1729,7 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
           .or(filterParts.join(','))
           .maybeSingle();
 
-        if (directMatch) {
+        if (directMatch && !isOrderDeleted(directMatch)) {
           inMemoryOrders.unshift(directMatch);
           persistOrdersToDisk(inMemoryOrders);
           return directMatch;
@@ -1463,7 +1739,7 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
       const { data: allOrders } = await supabase.from('orders').select('*').limit(200);
       if (Array.isArray(allOrders)) {
         for (const data of allOrders) {
-          if (isMatch(data)) {
+          if (!isOrderDeleted(data) && isMatch(data)) {
             inMemoryOrders.unshift(data);
             persistOrdersToDisk(inMemoryOrders);
             return data;
@@ -1574,58 +1850,12 @@ app.get(["/api/store/settings", "/store/settings"], async (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    
-    const defaultSettings = {
-      store_name: "matilda.",
-      announcement: "Free shipping on all prepaid orders",
-      currency: "₹"
-    };
 
-    let currentDiskSettings = {};
-    try {
-      currentDiskSettings = loadPersistedSettings();
-    } catch (e) {}
-
-    let mergedSettings = { ...defaultSettings, ...currentDiskSettings, ...inMemorySettings };
-
-    try {
-      const supabase = initServerSupabase();
-      if (supabase) {
-        const { data: rows } = await withTimeoutServer(
-          supabase.from('store_settings').select('*'),
-          2000,
-          { data: null, error: null } as any
-        );
-        if (Array.isArray(rows) && rows.length > 0) {
-          rows.forEach((item: any) => {
-            if (item) {
-              if (item.key && typeof item.key === 'string' && item.key !== 'null' && item.key !== 'undefined' && item.value !== undefined && item.value !== null) {
-                mergedSettings[item.key] = item.value;
-              } else if (!('key' in item)) {
-                Object.assign(mergedSettings, item);
-              }
-            }
-          });
-          delete mergedSettings['null'];
-          delete mergedSettings['undefined'];
-          inMemorySettings = { ...mergedSettings };
-          try {
-            persistSettingsToDisk(inMemorySettings);
-          } catch (e) {}
-        }
-      }
-    } catch (e) {
-      console.warn("Supabase store settings fetch notice:", e);
-    }
-
-    return res.json(mergedSettings);
+    const settings = await fetchAuthoritativeSettings();
+    return res.json(settings);
   } catch (err: any) {
     console.warn("Store settings fatal fallback:", err);
-    return res.json({
-      store_name: "matilda.",
-      announcement: "Free shipping on all prepaid orders",
-      currency: "₹"
-    });
+    return res.json(getDefaultSettings());
   }
 });
 
@@ -1817,23 +2047,39 @@ app.get(["/api/admin/auth/me", "/api/admin/me", "/admin/auth/me", "/admin/me"], 
 });
 
 app.get(["/api/admin/orders", "/admin/orders"], adminAuth, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   const ordersMap = new Map<string, any>();
 
-  // 1. In-memory & disk persisted orders
-  inMemoryOrders.forEach(o => {
+  // 1. In-memory & disk persisted orders (filtered against deleted tombstones)
+  inMemoryOrders.filter(o => !isOrderDeleted(o)).forEach(o => {
     const key = o.order_number || o.id;
     if (key) ordersMap.set(key, o);
   });
 
-  // 2. Supabase
+  // 2. Supabase (authoritative when reachable)
   try {
     const supabase = initServerSupabase();
     if (supabase) {
-      const { data: sbOrders } = await supabase.from('orders').select('*');
-      if (Array.isArray(sbOrders) && sbOrders.length > 0) {
-        sbOrders.forEach((o: any) => {
-          const key = o.order_number || o.id;
-          if (key) ordersMap.set(key, o);
+      const [ordersRes, metaRes] = await Promise.all([
+        supabase.from('orders').select('*').order('created_at', { ascending: false }),
+        supabase.from('store_settings').select('value').eq('id', 'orders_meta').maybeSingle()
+      ]);
+
+      const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_ids)
+        ? metaRes.data.value.deleted_ids
+        : [];
+      if (remoteDeleted.length > 0) {
+        remoteDeleted.forEach((d: any) => deletedOrderIds.add(String(d)));
+        persistDeletedOrdersToDisk(deletedOrderIds);
+      }
+
+      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+        ordersMap.clear();
+        ordersRes.data.forEach((o: any) => {
+          if (!isOrderDeleted(o)) {
+            const key = o.order_number || o.id;
+            if (key) ordersMap.set(key, o);
+          }
         });
       }
     }
@@ -1841,11 +2087,10 @@ app.get(["/api/admin/orders", "/admin/orders"], adminAuth, async (req, res) => {
     console.warn("Supabase fetch admin orders notice:", sbErr);
   }
 
-  const resultList = Array.from(ordersMap.values()).sort((a, b) => {
-    return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
-  });
+  const resultList = Array.from(ordersMap.values())
+    .filter(o => !isOrderDeleted(o))
+    .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
 
-  // Keep disk and memory fully synchronized with latest union of orders
   inMemoryOrders = resultList;
   persistOrdersToDisk(inMemoryOrders);
 
@@ -1866,6 +2111,25 @@ app.put(["/api/admin/orders/:id/status", "/admin/orders/:id/status"], adminAuth,
   if (courier_name !== undefined) updateData.courier_name = courier_name;
   if (tracking_number !== undefined) updateData.tracking_number = tracking_number;
 
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const orderDocKey = String(existingOrder?.order_number || id).replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+      const { error: sbUpdateErr } = await supabase
+        .from('orders')
+        .update(updateData)
+        .or(`order_number.eq.${orderDocKey},id.eq.${safeId}`);
+      if (sbUpdateErr) {
+        console.error("Supabase update order status error:", sbUpdateErr);
+        return res.status(500).json({ error: sbUpdateErr.message || "Failed to update order status in Supabase" });
+      }
+    } catch (sbErr: any) {
+      console.warn("Supabase update order status notice:", sbErr);
+      return res.status(500).json({ error: sbErr?.message || "Failed to update order status in Supabase" });
+    }
+  }
+
   inMemoryOrders = inMemoryOrders.map(o => {
     if (o.id === id || o.order_number === id) {
       return { ...o, ...updateData };
@@ -1883,27 +2147,16 @@ app.put(["/api/admin/orders/:id/status", "/admin/orders/:id/status"], adminAuth,
     await adjustStockForOrderedItems(updatedRecord.items, 1);
   }
 
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      const orderDocKey = String(updatedRecord.order_number || id).replace(/[^a-zA-Z0-9_-]/g, '');
-      const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
-      await supabase.from('orders').update(updateData).or(`order_number.eq.${orderDocKey},id.eq.${safeId}`);
-
-      // Update customer lifetime total_spent only when first transitioning into paid
-      if (nextStatus === 'paid' && previousStatus !== 'paid' && updatedRecord.phone) {
-        try {
-          const { data: customer } = await supabase.from('customers').select('*').eq('phone', updatedRecord.phone).maybeSingle();
-          if (customer) {
-            await supabase.from('customers').update({
-              total_spent: Number(customer.total_spent || 0) + Number(updatedRecord.total_amount || 0)
-            }).eq('phone', updatedRecord.phone);
-          }
-        } catch (cErr) {}
+  // Update customer lifetime total_spent only when first transitioning into paid
+  if (supabase && nextStatus === 'paid' && previousStatus !== 'paid' && updatedRecord.phone) {
+    try {
+      const { data: customer } = await supabase.from('customers').select('*').eq('phone', updatedRecord.phone).maybeSingle();
+      if (customer) {
+        await supabase.from('customers').update({
+          total_spent: Number(customer.total_spent || 0) + Number(updatedRecord.total_amount || 0)
+        }).eq('phone', updatedRecord.phone);
       }
-    }
-  } catch (sbErr) {
-    console.warn("Supabase update order status notice:", sbErr);
+    } catch (cErr) {}
   }
 
   res.json(updatedRecord);
@@ -1911,20 +2164,41 @@ app.put(["/api/admin/orders/:id/status", "/admin/orders/:id/status"], adminAuth,
 
 app.delete(["/api/admin/orders/:id", "/admin/orders/:id"], adminAuth, async (req, res) => {
   const { id } = req.params;
-  const target = inMemoryOrders.find(o => o.id === id || o.order_number === id);
-  inMemoryOrders = inMemoryOrders.filter(o => o.id !== id && o.order_number !== id);
-  persistOrdersToDisk(inMemoryOrders);
+  const targetId = decodeURIComponent(id).trim();
+  const target = inMemoryOrders.find(o => o.id === targetId || o.order_number === targetId);
+  const docKey = target?.order_number || targetId;
 
-  // Delete from Supabase
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      const docKey = target?.order_number || id;
-      await supabase.from('orders').delete().or(`order_number.eq.${docKey},id.eq.${id}`);
+  deletedOrderIds.add(targetId);
+  if (docKey) deletedOrderIds.add(docKey);
+  persistDeletedOrdersToDisk(deletedOrderIds);
+
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const safeId = String(targetId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeDocKey = String(docKey).replace(/[^a-zA-Z0-9_-]/g, '');
+      const filterClause = safeDocKey && safeDocKey !== safeId
+        ? `order_number.eq.${safeDocKey},id.eq.${safeId}`
+        : `order_number.eq.${safeId},id.eq.${safeId}`;
+      const { error: delErr } = await supabase.from('orders').delete().or(filterClause);
+      if (delErr) {
+        console.error("Supabase delete order error:", delErr);
+        return res.status(500).json({ error: delErr.message || "Failed to delete order from Supabase" });
+      }
+      await supabase.from('store_settings').upsert({
+        id: 'orders_meta',
+        key: 'orders_meta',
+        value: { deleted_ids: Array.from(deletedOrderIds).slice(-200) },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+    } catch (sbErr: any) {
+      console.warn("Supabase delete order notice:", sbErr);
+      return res.status(500).json({ error: sbErr?.message || "Failed to delete order from Supabase" });
     }
-  } catch (sbErr) {
-    console.warn("Supabase delete order notice:", sbErr);
   }
+
+  inMemoryOrders = inMemoryOrders.filter(o => o.id !== targetId && o.order_number !== targetId && (!docKey || (o.id !== docKey && o.order_number !== docKey)));
+  persistOrdersToDisk(inMemoryOrders);
 
   res.json({ success: true, message: "Order deleted successfully" });
 });
@@ -2093,9 +2367,17 @@ app.post(["/api/admin/products", "/admin/products"], adminAuth, async (req, res)
     ? await Promise.all(galleryImages.map((img: string) => sanitizeAndPersistImageUrl(img, 'catalog')))
     : [];
 
+  const generatedBaseSlug = String(slug || title || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const resolvedId = String(id || '').trim() || (generatedBaseSlug ? `${generatedBaseSlug}-${Date.now().toString(36)}` : `matilda-${Date.now()}`);
+  const resolvedSlug = generatedBaseSlug || resolvedId;
+
   const newProd = {
-    id: id || slug || title?.toLowerCase().replace(/[^a-z0-9]/g, '-') || `matilda-${Date.now()}`,
-    slug: slug || title?.toLowerCase().replace(/[^a-z0-9]/g, '-') || `prod-${Date.now()}`, 
+    id: resolvedId,
+    slug: resolvedSlug,
     title: title || 'New Product', collection: collection || 'women', category: category || 'general', price: Number(price || 0), stock_count: Number(stock_count || 0), description: description || '', 
     details: details || [], 
     mainImage: cleanMainImage || '', lifestyleImage: cleanLifestyleImage || '', 
@@ -2107,27 +2389,33 @@ app.post(["/api/admin/products", "/admin/products"], adminAuth, async (req, res)
     material: material || ''
   };
 
+  // Sync to Supabase first and verify no error occurred
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const sbRow = productToSupabaseRow(newProd);
+      if (sbRow) {
+        const { error: upsertErr } = await supabase.from('products').upsert(sbRow, { onConflict: 'id' });
+        if (upsertErr) {
+          console.error("Supabase product insert error:", upsertErr);
+          return res.status(500).json({ error: upsertErr.message || "Failed to save product to Supabase" });
+        }
+      }
+    } catch (e: any) {
+      console.warn("Supabase product insert notice:", e);
+      return res.status(500).json({ error: e?.message || "Failed to save product to Supabase" });
+    }
+  }
+
   // Remove from deleted products registry if re-created
   if (newProd.id) deletedProductIds.delete(newProd.id);
   if (newProd.slug) deletedProductIds.delete(newProd.slug);
   persistDeletedProductsToDisk(deletedProductIds);
 
-  inMemoryProducts = inMemoryProducts.filter(p => p.id !== newProd.id && p.slug !== newProd.slug);
+  inMemoryProducts = inMemoryProducts.filter(p => p.id !== newProd.id);
   inMemoryProducts.unshift(newProd);
+  lastProductsFetchTime = 0;
   persistProductsToDisk(inMemoryProducts);
-
-  // Sync to Supabase
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      const sbRow = productToSupabaseRow(newProd);
-      if (sbRow) {
-        await supabase.from('products').upsert(sbRow, { onConflict: 'id' });
-      }
-    }
-  } catch (e) {
-    console.warn("Supabase product insert notice:", e);
-  }
 
   res.json(newProd);
 });
@@ -2147,9 +2435,15 @@ app.put(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async (re
     ? await Promise.all(galleryImages.map((img: string) => sanitizeAndPersistImageUrl(img, 'catalog')))
     : [];
 
+  const cleanSlug = String(slug || title || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || id;
+
   const updatedProd = {
     id,
-    slug: slug || title?.toLowerCase().replace(/[^a-z0-9]/g, '-'),
+    slug: cleanSlug,
     title, collection, category, price: Number(price || 0), stock_count: Number(stock_count || 0), description,
     details: details || [],
     mainImage: cleanMainImage, lifestyleImage: cleanLifestyleImage,
@@ -2161,6 +2455,24 @@ app.put(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async (re
     material
   };
 
+  // Sync to Supabase first and verify no error occurred
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const sbRow = productToSupabaseRow(updatedProd);
+      if (sbRow) {
+        const { error: upsertErr } = await supabase.from('products').upsert(sbRow, { onConflict: 'id' });
+        if (upsertErr) {
+          console.error("Supabase product update error:", upsertErr);
+          return res.status(500).json({ error: upsertErr.message || "Failed to update product in Supabase" });
+        }
+      }
+    } catch (e: any) {
+      console.warn("Supabase product update notice:", e);
+      return res.status(500).json({ error: e?.message || "Failed to update product in Supabase" });
+    }
+  }
+
   // Unmark as deleted
   if (id) deletedProductIds.delete(id);
   if (updatedProd.slug) deletedProductIds.delete(updatedProd.slug);
@@ -2168,7 +2480,7 @@ app.put(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async (re
 
   let found = false;
   inMemoryProducts = inMemoryProducts.map(p => {
-    if (p.id === id || (p.slug && p.slug === updatedProd.slug)) {
+    if (p.id === id || p.slug === id) {
       found = true;
       return { ...p, ...updatedProd };
     }
@@ -2177,20 +2489,8 @@ app.put(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async (re
   if (!found) {
     inMemoryProducts.unshift(updatedProd);
   }
+  lastProductsFetchTime = 0;
   persistProductsToDisk(inMemoryProducts);
-
-  // Sync to Supabase
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      const sbRow = productToSupabaseRow(updatedProd);
-      if (sbRow) {
-        await supabase.from('products').upsert(sbRow, { onConflict: 'id' });
-      }
-    }
-  } catch (e) {
-    console.warn("Supabase product update notice:", e);
-  }
 
   res.json(updatedProd);
 });
@@ -2202,6 +2502,26 @@ app.delete(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async 
 
   const matched = inMemoryProducts.find(p => p.id === targetId || p.slug === targetId || (querySlug && p.slug === querySlug));
   const targetSlug = querySlug || matched?.slug || targetId;
+
+  // Delete from Supabase first and check errors
+  const supabase = initServerSupabase();
+  if (supabase) {
+    try {
+      const safeId = String(targetId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeSlug = String(targetSlug).replace(/[^a-zA-Z0-9_-]/g, '');
+      const filterExpr = safeSlug && safeSlug !== safeId
+        ? `id.eq.${safeId},slug.eq.${safeSlug}`
+        : `id.eq.${safeId},slug.eq.${safeId}`;
+      const { error: delErr } = await supabase.from('products').delete().or(filterExpr);
+      if (delErr) {
+        console.error("Supabase product delete error:", delErr);
+        return res.status(500).json({ error: delErr.message || "Failed to delete product from Supabase" });
+      }
+    } catch (e: any) {
+      console.warn("Supabase product delete notice:", e);
+      return res.status(500).json({ error: e?.message || "Failed to delete product from Supabase" });
+    }
+  }
 
   // Track in deleted products registry
   deletedProductIds.add(targetId);
@@ -2216,17 +2536,8 @@ app.delete(["/api/admin/products/:id", "/admin/products/:id"], adminAuth, async 
     const pslug = p.slug;
     return pid !== targetId && pid !== targetSlug && pslug !== targetId && pslug !== targetSlug;
   });
+  lastProductsFetchTime = 0;
   persistProductsToDisk(inMemoryProducts);
-
-  // Delete from Supabase
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      await supabase.from('products').delete().or(`id.eq.${targetId},slug.eq.${targetSlug}`);
-    }
-  } catch (e) {
-    console.warn("Supabase product delete notice:", e);
-  }
 
   res.json({ success: true, deletedId: targetId });
 });
@@ -2551,138 +2862,323 @@ app.post(["/api/admin/categories/reset", "/admin/categories/reset"], adminAuth, 
 });
 
 app.get(["/api/admin/customers", "/admin/customers"], adminAuth, async (req, res) => {
-  // 1. Supabase
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const custMap = new Map<string, any>();
+
+  const normalizePhoneKey = (phone: string) => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    return digits.length >= 10 ? digits.slice(-10) : String(phone || '').trim();
+  };
+
+  // 1. Seed from local persisted customer records
+  inMemoryCustomers.forEach(c => {
+    const key = normalizePhoneKey(c.phone);
+    if (!key) return;
+    custMap.set(key, {
+      name: c.name || 'Customer',
+      phone: c.phone || key,
+      total_spent: Number(c.total_spent || 0),
+      order_count: Number(c.order_count || 0),
+      is_blacklisted: Boolean(c.is_blacklisted),
+      last_order_at: c.last_order_at || null
+    });
+  });
+
+  let supabaseCustomers: any[] = [];
+  let supabaseOrders: any[] = [];
+
   try {
     const supabase = initServerSupabase();
     if (supabase) {
-      const { data: list } = await supabase.from('customers').select('*');
-      if (Array.isArray(list) && list.length > 0) {
-        return res.json(list);
+      const [custRes, ordRes] = await Promise.all([
+        supabase.from('customers').select('*'),
+        supabase.from('orders').select('*')
+      ]);
+      if (!custRes.error && Array.isArray(custRes.data)) {
+        supabaseCustomers = custRes.data;
+      }
+      if (!ordRes.error && Array.isArray(ordRes.data)) {
+        supabaseOrders = ordRes.data;
       }
     }
   } catch (e) {
-    console.warn("Fetch admin customers error:", e);
+    console.warn("Fetch admin customers notice:", e);
   }
 
-  // 2. Derive from in-memory orders
-  const custMap = new Map<string, any>();
-  inMemoryOrders.forEach(o => {
-    if (!o.phone) return;
-    const phone = o.phone;
-    const name = o.customer_name || 'Customer';
+  // 2. Merge Supabase customers table rows (preserving blacklist flags)
+  supabaseCustomers.forEach((c: any) => {
+    const key = normalizePhoneKey(c.phone);
+    if (!key) return;
+    const prev = custMap.get(key);
+    custMap.set(key, {
+      name: c.name || prev?.name || 'Customer',
+      phone: c.phone || prev?.phone || key,
+      total_spent: Number(c.total_spent ?? prev?.total_spent ?? 0),
+      order_count: Number(c.order_count ?? prev?.order_count ?? 0),
+      is_blacklisted: Boolean(c.is_blacklisted),
+      last_order_at: c.last_order_at || prev?.last_order_at || null
+    });
+  });
+
+  // 3. Reconcile real customer aggregates from all active orders
+  const orderAgg = new Map<string, { name: string; phone: string; total_spent: number; order_count: number; last_order_at: string | null }>();
+  const mergedOrdersMap = new Map<string, any>();
+  inMemoryOrders.filter(o => !isOrderDeleted(o)).forEach(o => mergedOrdersMap.set(o.order_number || o.id, o));
+  supabaseOrders.filter(o => !isOrderDeleted(o)).forEach(o => mergedOrdersMap.set(o.order_number || o.id, o));
+
+  mergedOrdersMap.forEach((o: any) => {
+    if (!o?.phone) return;
+    const key = normalizePhoneKey(o.phone);
+    if (!key) return;
     const amt = Number(o.total_amount || 0);
-    if (custMap.has(phone)) {
-      const existing = custMap.get(phone);
+    const existing = orderAgg.get(key);
+    if (existing) {
       existing.total_spent += amt;
       existing.order_count += 1;
+      if (!existing.name || existing.name === 'Customer') existing.name = o.customer_name || existing.name;
+      if (o.created_at && (!existing.last_order_at || new Date(o.created_at) > new Date(existing.last_order_at))) {
+        existing.last_order_at = o.created_at;
+      }
     } else {
-      custMap.set(phone, {
-        name,
-        phone,
+      orderAgg.set(key, {
+        name: o.customer_name || 'Customer',
+        phone: o.phone,
         total_spent: amt,
         order_count: 1,
-        is_blacklisted: false,
-        last_order_at: o.created_at
+        last_order_at: o.created_at || null
       });
     }
   });
-  res.json(Array.from(custMap.values()));
+
+  orderAgg.forEach((agg, key) => {
+    const existing = custMap.get(key);
+    if (existing) {
+      custMap.set(key, {
+        ...existing,
+        name: existing.name && existing.name !== 'Customer' ? existing.name : agg.name,
+        total_spent: Math.max(Number(existing.total_spent || 0), agg.total_spent),
+        order_count: Math.max(Number(existing.order_count || 0), agg.order_count),
+        last_order_at: agg.last_order_at || existing.last_order_at
+      });
+    } else {
+      custMap.set(key, {
+        ...agg,
+        is_blacklisted: false
+      });
+    }
+  });
+
+  const finalList = Array.from(custMap.values()).sort((a, b) => Number(b.total_spent || 0) - Number(a.total_spent || 0));
+  inMemoryCustomers = finalList;
+  persistCustomersToDisk(finalList);
+  res.json(finalList);
 });
 
 app.put(["/api/admin/customers/:phone/toggle-blacklist", "/admin/customers/:phone/toggle-blacklist"], adminAuth, async (req, res) => {
-  const { phone } = req.params;
+  const phone = decodeURIComponent(req.params.phone || '').trim();
+  const cleanDigits = phone.replace(/\D/g, '').slice(-10);
+
+  const matchingOrders = inMemoryOrders.filter(o => {
+    const oDigits = String(o.phone || '').replace(/\D/g, '').slice(-10);
+    return (o.phone === phone) || (cleanDigits && oDigits === cleanDigits);
+  });
+  const derivedName = matchingOrders.find(o => o.customer_name)?.customer_name || 'Customer';
+  const derivedCount = matchingOrders.length;
+  const derivedSpent = matchingOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
+
   try {
     const supabase = initServerSupabase();
     if (supabase) {
-      const { data: cur } = await supabase.from('customers').select('*').eq('phone', phone).maybeSingle();
+      const { data: cur, error: fetchErr } = await supabase.from('customers').select('*').eq('phone', phone).maybeSingle();
+      if (fetchErr) {
+        return res.status(500).json({ error: fetchErr.message || "Failed to look up customer" });
+      }
       if (cur) {
-        const updated = !cur.is_blacklisted;
-        await supabase.from('customers').update({ is_blacklisted: updated }).eq('phone', phone);
-        return res.json({ ...cur, is_blacklisted: updated });
+        const nextStatus = !cur.is_blacklisted;
+        const updatePayload: any = {
+          is_blacklisted: nextStatus,
+          updated_at: new Date().toISOString()
+        };
+        if (!cur.name && derivedName !== 'Customer') updatePayload.name = derivedName;
+        const { data: savedRow, error: updErr } = await supabase
+          .from('customers')
+          .update(updatePayload)
+          .eq('phone', phone)
+          .select()
+          .single();
+        if (updErr) {
+          return res.status(500).json({ error: updErr.message || "Failed to update blacklist status" });
+        }
+        const finalCust = savedRow || { ...cur, ...updatePayload };
+        inMemoryCustomers = inMemoryCustomers.map(c => c.phone === phone ? { ...c, ...finalCust } : c);
+        persistCustomersToDisk(inMemoryCustomers);
+        return res.json(finalCust);
       } else {
-        const newCust = { phone, is_blacklisted: true, updated_at: new Date().toISOString() };
-        await supabase.from('customers').upsert(newCust, { onConflict: 'phone' });
-        return res.json(newCust);
+        const newCust = {
+          phone,
+          name: derivedName,
+          order_count: derivedCount || 1,
+          total_spent: derivedSpent,
+          is_blacklisted: true,
+          updated_at: new Date().toISOString()
+        };
+        const { data: insertedRow, error: upsErr } = await supabase
+          .from('customers')
+          .upsert(newCust, { onConflict: 'phone' })
+          .select()
+          .single();
+        if (upsErr) {
+          return res.status(500).json({ error: upsErr.message || "Failed to update blacklist status" });
+        }
+        const finalCust = insertedRow || newCust;
+        inMemoryCustomers = [...inMemoryCustomers.filter(c => c.phone !== phone), finalCust];
+        persistCustomersToDisk(inMemoryCustomers);
+        return res.json(finalCust);
       }
     }
-  } catch (e) {
+  } catch (e: any) {
     console.warn("Toggle blacklist notice:", e);
+    return res.status(500).json({ error: e?.message || "Failed to toggle blacklist status" });
   }
-  res.json({ phone, is_blacklisted: true });
+
+  // Fallback when Supabase is not connected
+  const existing = inMemoryCustomers.find(c => c.phone === phone);
+  const nextStatus = existing ? !existing.is_blacklisted : true;
+  const fallbackCust = {
+    phone,
+    name: existing?.name || derivedName,
+    order_count: existing?.order_count || derivedCount,
+    total_spent: existing?.total_spent || derivedSpent,
+    is_blacklisted: nextStatus
+  };
+  inMemoryCustomers = [...inMemoryCustomers.filter(c => c.phone !== phone), fallbackCust];
+  persistCustomersToDisk(inMemoryCustomers);
+  res.json(fallbackCust);
 });
 
 app.put(["/api/admin/settings", "/admin/settings"], adminAuth, async (req, res) => {
-  const { key, value } = req.body || {};
-  if (key) {
-    inMemorySettings[key] = value;
-    persistSettingsToDisk(inMemorySettings);
-  }
-
   try {
+    const body = req.body || {};
+    const updates: Record<string, any> = {};
+
+    if (body.settings && typeof body.settings === 'object') {
+      Object.assign(updates, body.settings);
+    } else if (body.key && typeof body.key === 'string') {
+      updates[body.key] = body.value;
+    } else if (typeof body === 'object') {
+      Object.keys(body).forEach(k => {
+        if (k !== 'updated_at') updates[k] = body[k];
+      });
+    }
+
+    const nextSettings = normalizeSettingsObject({ ...inMemorySettings, ...updates });
+
     const supabase = initServerSupabase();
     if (supabase) {
-      if (key) {
-        await supabase.from('store_settings').upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+      const nowIso = new Date().toISOString();
+      const salePayload = {
+        id: 'sale',
+        key: 'sale',
+        sale_active: Boolean(nextSettings.sale_active),
+        sale_title: String(nextSettings.sale_text || ''),
+        sale_discount_type: String(nextSettings.sale_type || 'percentage'),
+        sale_discount_amount: Number(
+          nextSettings.sale_type === 'fixed'
+            ? nextSettings.sale_discount_amount
+            : nextSettings.sale_discount_percent
+        ) || 0,
+        value: {
+          sale_active: Boolean(nextSettings.sale_active),
+          sale_text: String(nextSettings.sale_text || ''),
+          sale_discount_percent: Number(nextSettings.sale_discount_percent) || 0,
+          sale_type: String(nextSettings.sale_type || 'percentage'),
+          sale_discount_amount: Number(nextSettings.sale_discount_amount) || 0
+        },
+        updated_at: nowIso
+      };
+
+      const { error: saleUpsertErr } = await supabase
+        .from('store_settings')
+        .upsert(salePayload, { onConflict: 'id' });
+
+      if (saleUpsertErr) {
+        console.error("Supabase store_settings sale upsert error:", saleUpsertErr);
+        return res.status(500).json({ error: saleUpsertErr.message || "Failed to save store settings to Supabase" });
       }
-      await supabase.from('store_settings').upsert({ key: 'all', value: inMemorySettings, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+
+      const { error: allUpsertErr } = await supabase
+        .from('store_settings')
+        .upsert({
+          id: 'store_all',
+          key: 'all',
+          value: nextSettings,
+          updated_at: nowIso
+        }, { onConflict: 'id' });
+
+      if (allUpsertErr) {
+        console.warn("Supabase store_all upsert notice:", allUpsertErr.message);
+      }
     }
-  } catch (e) {
-    console.warn("Supabase store_settings update error:", e);
+
+    inMemorySettings = nextSettings;
+    cachedSettings = { ...nextSettings };
+    settingsCacheExpiry = 0;
+    persistSettingsToDisk(inMemorySettings);
+
+    return res.json({ success: true, settings: inMemorySettings });
+  } catch (e: any) {
+    console.error("Save settings exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to save store settings" });
   }
-  
-  res.json({ success: true, settings: inMemorySettings });
 });
 
 // --- Promo Codes & Discounts API ---
 app.get(["/api/admin/promos", "/api/promos", "/admin/promos", "/promos"], async (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-  let promoList: any[] = [];
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
 
-  try {
-    const supabase = initServerSupabase();
-    if (supabase) {
-      const { data: row } = await supabase.from('store_settings').select('*').eq('key', 'promos').maybeSingle();
-      if (row && row.value) {
-        const list = Array.isArray(row.value) ? row.value : row.value.list;
-        if (Array.isArray(list) && list.length > 0) {
-          promoList = list;
-          inMemoryPromos = promoList;
-          persistPromosToDisk(inMemoryPromos);
-        }
-      }
-    }
-  } catch (e) {
-    console.warn("Supabase promos fetch notice:", e);
-  }
-
-  if (promoList.length === 0) {
-    promoList = inMemoryPromos.length > 0 ? inMemoryPromos : loadPersistedPromos();
-  }
-
+  const promoList = await fetchAuthoritativePromos();
   res.json(promoList);
 });
 
 app.put(["/api/admin/promos", "/admin/promos"], adminAuth, async (req, res) => {
-  const { promos } = req.body || {};
-  if (Array.isArray(promos)) {
-    inMemoryPromos = promos;
-    persistPromosToDisk(inMemoryPromos);
-  }
-
   try {
+    const { promos } = req.body || {};
+    if (!Array.isArray(promos)) {
+      return res.status(400).json({ error: "Invalid promos payload: expected an array." });
+    }
+
+    const sanitized = promos
+      .filter((p: any) => p && String(p.code || '').trim() !== '')
+      .map(sanitizePromo);
+
     const supabase = initServerSupabase();
     if (supabase) {
-      await supabase.from('store_settings').upsert({
+      const nowIso = new Date().toISOString();
+      const { error: upsertErr } = await supabase.from('store_settings').upsert({
+        id: 'promos',
         key: 'promos',
-        value: { list: inMemoryPromos },
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'key' });
-    }
-  } catch (e) {
-    console.warn("Supabase save promos error:", e);
-  }
+        promo_codes: sanitized,
+        value: { list: sanitized, initialized: true },
+        updated_at: nowIso
+      }, { onConflict: 'id' });
 
-  res.json({ success: true, promos: inMemoryPromos });
+      if (upsertErr) {
+        console.error("Supabase save promos error:", upsertErr);
+        return res.status(500).json({ error: upsertErr.message || "Failed to persist promo codes in Supabase" });
+      }
+    }
+
+    inMemoryPromos = sanitized;
+    promosInitialized = true;
+    persistPromosToDisk(inMemoryPromos);
+
+    return res.json({ success: true, promos: inMemoryPromos });
+  } catch (e: any) {
+    console.error("Save promos exception:", e);
+    return res.status(500).json({ error: e?.message || "Failed to save promo codes" });
+  }
 });
 
 app.get(["/api/admin/analytics", "/admin/analytics"], adminAuth, async (req, res) => {

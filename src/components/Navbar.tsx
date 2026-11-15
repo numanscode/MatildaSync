@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useCollection } from '../context/CollectionContext';
 import { ShoppingBag, Search, Heart } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { getSupabase } from '../lib/supabaseClient';
+import { fetchStoreSettings } from '../lib/adminApi';
 import { subscribeToSync } from '../lib/syncChannel';
 import { OrderStatusPanel } from './OrderStatusPanel';
 
@@ -33,40 +33,11 @@ export const Navbar: React.FC = () => {
   const [saleText, setSaleText] = useState('');
 
   const loadStoreSettings = useCallback(async () => {
-    let settingsObj: Record<string, any> = {};
-    let apiSucceeded = false;
-
     try {
-      const res = await fetch(`/api/store/settings?_t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        settingsObj = await res.json();
-        apiSucceeded = true;
-      }
+      const settings = await fetchStoreSettings();
+      setSaleActive(settings.sale_active);
+      setSaleText(settings.sale_text || '');
     } catch {}
-
-    if (!apiSucceeded) {
-      try {
-        const client = getSupabase();
-        const { data: storeData } = await client.from('store_settings').select('*');
-        if (Array.isArray(storeData)) {
-          const found = storeData.find((s) => s.id === 'sale' || s.id === 'current');
-          if (found) settingsObj = found;
-        }
-      } catch {}
-
-      if (!settingsObj.sale_active && !settingsObj.sale_text) {
-        try {
-          const localSettings = localStorage.getItem('matilda_store_settings');
-          if (localSettings) {
-            settingsObj = JSON.parse(localSettings);
-          }
-        } catch {}
-      }
-    }
-
-    const isActive = settingsObj.sale_active === 'true' || settingsObj.sale_active === true;
-    setSaleActive(isActive);
-    setSaleText(settingsObj.sale_text || '');
   }, []);
 
   useEffect(() => {

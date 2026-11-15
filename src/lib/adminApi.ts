@@ -45,26 +45,60 @@ function handleUnauthorized(res: Response | null | undefined) {
   }
 }
 
+// --- Deleted Orders Local Registry ---
+export function getLocalDeletedOrderIds(): Set<string> {
+  try {
+    const saved = localStorage.getItem('matilda_deleted_orders');
+    if (saved) {
+      const arr = JSON.parse(saved);
+      if (Array.isArray(arr)) return new Set(arr.map((x: any) => String(x)));
+    }
+  } catch (e) {}
+  return new Set<string>();
+}
+
+export function recordDeletedOrderId(id?: string, orderNumber?: string) {
+  try {
+    const current = getLocalDeletedOrderIds();
+    if (id) current.add(String(id));
+    if (orderNumber) current.add(String(orderNumber));
+    localStorage.setItem('matilda_deleted_orders', JSON.stringify(Array.from(current).slice(-200)));
+  } catch (e) {}
+}
+
+function isLocalOrderDeleted(order: any, deletedSet: Set<string>): boolean {
+  if (!order) return true;
+  if (order.id && deletedSet.has(String(order.id))) return true;
+  if (order.order_number && deletedSet.has(String(order.order_number))) return true;
+  return false;
+}
+
 // --- Orders API ---
 export async function fetchAllOrders(): Promise<any[]> {
   let ordersMap = new Map<string, any>();
+  const deletedSet = getLocalDeletedOrderIds();
 
   // Run background auto-sync for any pending local orders
   syncUnsyncedOrders().catch(() => {});
 
-  // 1. Fetch from Express Backend API (reads from disk + Supabase)
+  // 1. Fetch from Express Backend API (authoritative when reachable)
+  let backendAuthoritative = false;
   try {
-    const res = await withTimeout(fetch('/api/admin/orders', {
+    const res = await withTimeout(fetch(`/api/admin/orders?_t=${Date.now()}`, {
       headers: getAdminAuthHeaders(),
-      credentials: 'include'
-    }), 3500, null as any);
+      credentials: 'include',
+      cache: 'no-store'
+    }), 5000, null as any);
     if (res) handleUnauthorized(res);
     if (res && res.ok) {
       const data = await safeJson(res);
       if (Array.isArray(data)) {
+        backendAuthoritative = true;
         data.forEach(order => {
-          const key = order.order_number || order.id;
-          if (key) ordersMap.set(key, order);
+          if (!isLocalOrderDeleted(order, deletedSet)) {
+            const key = order.order_number || order.id;
+            if (key) ordersMap.set(key, order);
+          }
         });
       }
     }
@@ -72,37 +106,47 @@ export async function fetchAllOrders(): Promise<any[]> {
     console.warn('API admin orders fetch notice:', err);
   }
 
-  // 2. Fetch directly from Supabase with timeout
-  try {
-    const client = getSupabase();
-    const { data: sbOrders, error } = await client
-      .from('orders')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(150);
+  // 2. Fetch directly from Supabase if backend did not answer
+  if (!backendAuthoritative) {
+    try {
+      const client = getSupabase();
+      const [ordersRes, metaRes] = await Promise.all([
+        client.from('orders').select('*').order('created_at', { ascending: false }).limit(200),
+        client.from('store_settings').select('value').eq('id', 'orders_meta').maybeSingle()
+      ]);
 
-    if (!error && Array.isArray(sbOrders)) {
-      sbOrders.forEach((order: any) => {
-        const key = order.order_number || order.id;
-        if (key && !ordersMap.has(key)) {
-          ordersMap.set(key, order);
-        }
-      });
+      const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_ids)
+        ? metaRes.data.value.deleted_ids
+        : [];
+      remoteDeleted.forEach((d: any) => deletedSet.add(String(d)));
+
+      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+        ordersRes.data.forEach((order: any) => {
+          if (!isLocalOrderDeleted(order, deletedSet)) {
+            const key = order.order_number || order.id;
+            if (key && !ordersMap.has(key)) {
+              ordersMap.set(key, order);
+            }
+          }
+        });
+      }
+    } catch (sbErr) {
+      console.warn('Supabase admin orders fetch notice:', sbErr);
     }
-  } catch (sbErr) {
-    console.warn('Supabase admin orders fetch notice:', sbErr);
   }
 
-  // 3. Fallback / Merge from LocalStorage
+  // 3. Merge unsynced/local backup orders (excluding tombstoned deleted orders)
   try {
     const localStr = localStorage.getItem('matilda_local_orders');
     if (localStr) {
       const localArr = JSON.parse(localStr);
       if (Array.isArray(localArr)) {
         localArr.forEach((item: any) => {
-          const key = item.order_number || item.id;
-          if (key && !ordersMap.has(key)) {
-            ordersMap.set(key, item);
+          if (!isLocalOrderDeleted(item, deletedSet)) {
+            const key = item.order_number || item.id;
+            if (key && !ordersMap.has(key)) {
+              ordersMap.set(key, item);
+            }
           }
         });
       }
@@ -121,6 +165,8 @@ export async function fetchAllOrders(): Promise<any[]> {
 
 export async function updateOrderStatus(id: string, status: string, additionalData: any = {}): Promise<any> {
   const updateData = { status, ...additionalData, updated_at: new Date().toISOString() };
+  let backendErrMsg = '';
+  let updatedResult: any = null;
 
   // 1. Express Backend
   try {
@@ -129,28 +175,38 @@ export async function updateOrderStatus(id: string, status: string, additionalDa
       headers: getAdminAuthHeaders(),
       credentials: 'include',
       body: JSON.stringify(updateData)
-    }), 3500, null as any);
-    if (res && res.ok) {
-      const updated = await safeJson(res);
-      broadcastSync({ type: 'ORDERS_UPDATED', timestamp: Date.now() });
-      return updated;
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      const body = await safeJson(res);
+      if (res.ok && body) {
+        updatedResult = body;
+      } else if (!res.ok) {
+        backendErrMsg = body?.error || `HTTP ${res.status}`;
+      }
     }
-  } catch (e) {
+  } catch (e: any) {
+    backendErrMsg = e?.message || 'Backend unavailable';
     console.warn('Backend order update notice:', e);
   }
 
-  // 2. Direct Supabase update
-  try {
+  // 2. Direct Supabase fallback if backend didn't complete it
+  if (!updatedResult) {
     const safeId = sanitizePostgrestVal(id);
-    if (safeId) {
-      const client = getSupabase();
-      await client
-        .from('orders')
-        .update(updateData)
-        .or(`id.eq.${safeId},order_number.eq.${safeId}`);
+    if (!safeId) {
+      throw new Error(backendErrMsg || 'Invalid order identifier');
     }
-  } catch (sbErr) {
-    console.warn('Supabase order update notice:', sbErr);
+    const client = getSupabase();
+    const { data: sbUpdated, error: sbErr } = await client
+      .from('orders')
+      .update(updateData)
+      .or(`id.eq.${safeId},order_number.eq.${safeId}`)
+      .select();
+
+    if (sbErr) {
+      throw new Error(sbErr.message || backendErrMsg || 'Failed to update order status');
+    }
+    updatedResult = (Array.isArray(sbUpdated) && sbUpdated[0]) ? sbUpdated[0] : { id, ...updateData };
   }
 
   // 3. Update Local Storage
@@ -171,33 +227,72 @@ export async function updateOrderStatus(id: string, status: string, additionalDa
   } catch (e) {}
 
   broadcastSync({ type: 'ORDERS_UPDATED', timestamp: Date.now() });
-  return { id, ...updateData };
+  return updatedResult;
 }
 
-export async function deleteAdminOrder(id: string): Promise<boolean> {
+export async function deleteAdminOrder(id: string, orderNumber?: string): Promise<boolean> {
+  recordDeletedOrderId(id, orderNumber);
+
+  let backendOk = false;
+  let lastError = '';
+
   // 1. Express Backend
   try {
-    await withTimeout(fetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
+    const res = await withTimeout(fetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: getAdminAuthHeaders(),
       credentials: 'include'
-    }), 3500, null as any);
-  } catch (e) {
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      if (res.ok) {
+        backendOk = true;
+      } else {
+        const body = await safeJson(res);
+        lastError = body?.error || `HTTP ${res.status}`;
+      }
+    }
+  } catch (e: any) {
+    lastError = e?.message || 'Backend unavailable';
     console.warn('Backend order delete notice:', e);
   }
 
-  // 2. Supabase delete
-  try {
-    const safeId = sanitizePostgrestVal(id);
-    if (safeId) {
-      const client = getSupabase();
-      await client
-        .from('orders')
-        .delete()
-        .or(`id.eq.${safeId},order_number.eq.${safeId}`);
+  // 2. Supabase delete fallback if backend did not succeed
+  let supabaseOk = false;
+  if (!backendOk) {
+    try {
+      const safeId = sanitizePostgrestVal(id);
+      const safeNum = orderNumber ? sanitizePostgrestVal(orderNumber) : '';
+      if (safeId) {
+        const client = getSupabase();
+        const filterClause = safeNum && safeNum !== safeId
+          ? `id.eq.${safeId},order_number.eq.${safeId},order_number.eq.${safeNum}`
+          : `id.eq.${safeId},order_number.eq.${safeId}`;
+        const { error: delErr } = await client
+          .from('orders')
+          .delete()
+          .or(filterClause);
+
+        if (delErr) {
+          lastError = delErr.message || lastError;
+        } else {
+          supabaseOk = true;
+          await client.from('store_settings').upsert({
+            id: 'orders_meta',
+            key: 'orders_meta',
+            value: { deleted_ids: Array.from(getLocalDeletedOrderIds()).slice(-200) },
+            updated_at: new Date().toISOString()
+          }, { onConflict: 'id' });
+        }
+      }
+    } catch (sbErr: any) {
+      lastError = sbErr?.message || lastError;
+      console.warn('Supabase order delete notice:', sbErr);
     }
-  } catch (sbErr) {
-    console.warn('Supabase order delete notice:', sbErr);
+  }
+
+  if (!backendOk && !supabaseOk) {
+    throw new Error(lastError || 'Failed to delete order record.');
   }
 
   // 3. Local Storage update
@@ -206,7 +301,9 @@ export async function deleteAdminOrder(id: string): Promise<boolean> {
     if (localStr) {
       const orders = JSON.parse(localStr);
       if (Array.isArray(orders)) {
-        const filtered = orders.filter((o: any) => o.id !== id && o.order_number !== id);
+        const filtered = orders.filter((o: any) =>
+          o.id !== id && o.order_number !== id && (!orderNumber || (o.id !== orderNumber && o.order_number !== orderNumber))
+        );
         localStorage.setItem('matilda_local_orders', JSON.stringify(filtered));
       }
     }
@@ -396,11 +493,16 @@ export async function fetchAdminProducts(): Promise<any[]> {
       headers: getAdminAuthHeaders(),
       credentials: 'include',
       cache: 'no-store'
-    }), 3500, null as any);
+    }), 5000, null as any);
+    if (res) handleUnauthorized(res);
     if (res && res.ok) {
       const data = await safeJson(res);
-      if (Array.isArray(data) && data.length > 0) {
-        return data.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+      if (Array.isArray(data)) {
+        const filtered = data.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+        try {
+          localStorage.setItem('matilda_products', JSON.stringify(filtered));
+        } catch {}
+        return filtered;
       }
     }
   } catch (e) {
@@ -411,15 +513,19 @@ export async function fetchAdminProducts(): Promise<any[]> {
   try {
     const client = getSupabase();
     const { data: sbProds, error } = await client.from('products').select('*').order('created_at', { ascending: false });
-    if (!error && Array.isArray(sbProds) && sbProds.length > 0) {
+    if (!error && Array.isArray(sbProds)) {
       const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
-      return mapped.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+      const filtered = mapped.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+      try {
+        localStorage.setItem('matilda_products', JSON.stringify(filtered));
+      } catch {}
+      return filtered;
     }
   } catch (sbErr) {
     console.warn('Supabase admin products fetch notice:', sbErr);
   }
 
-  return fetchPublicProducts();
+  return fetchPublicProducts(undefined, undefined, true);
 }
 
 // --- Supabase Storage Image Upload Handlers ---
@@ -525,72 +631,139 @@ export async function saveAdminProduct(prod: any, isEdit: boolean): Promise<any>
   const method = isEdit ? 'PUT' : 'POST';
 
   let savedProd: any = null;
+  let serverErrorMsg = '';
 
-  // 1. Try Express API
+  // 1. Try Express API (which persists directly to Supabase + disk)
   try {
     const res = await withTimeout(fetch(url, {
       method,
       headers: getAdminAuthHeaders(),
       credentials: 'include',
       body: JSON.stringify(productToSave)
-    }), 3500, null as any);
-    if (res && res.ok) {
-      savedProd = await safeJson(res);
+    }), 8000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      const body = await safeJson(res);
+      if (res.ok && body) {
+        savedProd = body;
+      } else if (!res.ok) {
+        serverErrorMsg = body?.error || `Server responded with HTTP ${res.status}`;
+      }
     }
-  } catch (e) {
+  } catch (e: any) {
+    serverErrorMsg = e?.message || 'Backend unavailable';
     console.warn('Backend product save notice:', e);
   }
 
-  // 2. Direct Supabase upsert with proper schema mapping
-  try {
-    const client = getSupabase();
-    const sbRow = productToSupabaseRow(productToSave);
-    if (sbRow) {
-      const { data, error } = await client.from('products').upsert(sbRow, { onConflict: 'id' }).select();
-      if (error) {
-        console.error('Supabase product upsert error:', error);
-      } else {
-        console.log('[Supabase Admin] Product synced successfully:', sbRow.id);
+  // 2. Direct Supabase upsert fallback if Express API did not persist it
+  if (!savedProd) {
+    try {
+      const client = getSupabase();
+      const sbRow = productToSupabaseRow(productToSave);
+      if (sbRow) {
+        const { data, error } = await client.from('products').upsert(sbRow, { onConflict: 'id' }).select();
+        if (error) {
+          throw new Error(error.message || serverErrorMsg || 'Failed to save product to Supabase');
+        }
+        savedProd = (Array.isArray(data) && data[0]) ? supabaseRowToProduct(data[0]) : productToSave;
       }
+    } catch (sbErr: any) {
+      throw new Error(sbErr?.message || serverErrorMsg || 'Failed to save product');
     }
-  } catch (sbErr) {
-    console.warn('Supabase product save notice:', sbErr);
   }
+
+  const finalProd = savedProd || productToSave;
+
+  // 3. Keep localStorage cache synchronized immediately
+  try {
+    const localStr = localStorage.getItem('matilda_products');
+    const arr = localStr ? JSON.parse(localStr) : [];
+    const list = Array.isArray(arr) ? arr : [];
+    const filtered = list.filter((p: any) => p.id !== finalProd.id && p.id !== productToSave.id);
+    const updated = isEdit
+      ? list.map((p: any) => (p.id === productToSave.id || p.id === finalProd.id) ? { ...p, ...finalProd } : p)
+      : [finalProd, ...filtered];
+    localStorage.setItem('matilda_products', JSON.stringify(isEdit && !list.some((p: any) => p.id === productToSave.id || p.id === finalProd.id) ? [finalProd, ...filtered] : updated));
+  } catch (e) {}
 
   invalidateClientProductsCache();
   broadcastSync({ type: 'CATALOGUE_UPDATED', timestamp: Date.now() });
-  return savedProd || productToSave;
+  return finalProd;
 }
 
 export async function deleteAdminProduct(id: string, slug?: string): Promise<boolean> {
   recordDeletedProductId(id, slug);
 
+  let backendOk = false;
+  let lastError = '';
   const querySlug = slug ? `?slug=${encodeURIComponent(slug)}` : '';
+
   try {
-    await withTimeout(fetch(`/api/admin/products/${encodeURIComponent(id)}${querySlug}`, {
+    const res = await withTimeout(fetch(`/api/admin/products/${encodeURIComponent(id)}${querySlug}`, {
       method: 'DELETE',
       headers: getAdminAuthHeaders(),
       credentials: 'include'
-    }), 3500, null as any);
-  } catch (e) {
+    }), 6000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      if (res.ok) {
+        backendOk = true;
+      } else {
+        const body = await safeJson(res);
+        lastError = body?.error || `HTTP ${res.status}`;
+      }
+    }
+  } catch (e: any) {
+    lastError = e?.message || 'Backend unavailable';
     console.warn('Backend product delete notice:', e);
   }
 
-  // Direct Supabase delete
-  try {
-    const safeId = sanitizePostgrestVal(id);
-    const safeSlug = slug ? sanitizePostgrestVal(slug) : '';
-    const client = getSupabase();
-    if (safeId) {
-      await client.from('products').delete().or(`id.eq.${safeId},slug.eq.${safeId}`);
+  // Direct Supabase delete fallback
+  let supabaseOk = false;
+  if (!backendOk) {
+    try {
+      const safeId = sanitizePostgrestVal(id);
+      const safeSlug = slug ? sanitizePostgrestVal(slug) : '';
+      const client = getSupabase();
+      if (safeId) {
+        const { error: delErr1 } = await client.from('products').delete().or(`id.eq.${safeId},slug.eq.${safeId}`);
+        if (delErr1) {
+          lastError = delErr1.message || lastError;
+        } else {
+          supabaseOk = true;
+        }
+      }
+      if (safeSlug && safeSlug !== safeId) {
+        const { error: delErr2 } = await client.from('products').delete().eq('slug', safeSlug);
+        if (delErr2) {
+          lastError = delErr2.message || lastError;
+        } else {
+          supabaseOk = true;
+        }
+      }
+    } catch (sbErr: any) {
+      lastError = sbErr?.message || lastError;
+      console.warn('Supabase product delete notice:', sbErr);
     }
-    if (safeSlug && safeSlug !== safeId) {
-      await client.from('products').delete().eq('slug', safeSlug);
-    }
-  } catch (sbErr) {
-    console.warn('Supabase product delete notice:', sbErr);
   }
 
+  if (!backendOk && !supabaseOk) {
+    unmarkDeletedProductId(id, slug);
+    throw new Error(lastError || 'Failed to delete product from server and Supabase.');
+  }
+
+  try {
+    const localStr = localStorage.getItem('matilda_products');
+    if (localStr) {
+      const parsed = JSON.parse(localStr);
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter((p: any) => p.id !== id && (!slug || p.slug !== slug));
+        localStorage.setItem('matilda_products', JSON.stringify(filtered));
+      }
+    }
+  } catch (e) {}
+
+  invalidateClientProductsCache();
   broadcastSync({ type: 'CATALOGUE_UPDATED', timestamp: Date.now() });
   return true;
 }
@@ -1021,14 +1194,196 @@ export async function resetAdminCategories(): Promise<any[]> {
   return finalList;
 }
 
+// --- Store Sale & Announcement Settings API ---
+export interface NormalizedStoreSaleSettings {
+  sale_active: boolean;
+  sale_text: string;
+  sale_discount_percent: number;
+  sale_type: 'percentage' | 'fixed';
+  sale_discount_amount: number;
+}
+
+const DEFAULT_SALE_SETTINGS: NormalizedStoreSaleSettings = {
+  sale_active: false,
+  sale_text: 'END OF SEASON SALE: UP TO 50% OFF',
+  sale_discount_percent: 0,
+  sale_type: 'percentage',
+  sale_discount_amount: 0
+};
+
+export function extractSaleSettings(raw: any): NormalizedStoreSaleSettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_SALE_SETTINGS };
+  }
+
+  // Unwrap nested `value` JSONB object if present (live Supabase `store_settings` schema)
+  const valObj = raw.value && typeof raw.value === 'object' && !Array.isArray(raw.value) ? raw.value : {};
+  const merged: Record<string, any> = { ...raw, ...valObj };
+
+  const saleActive = merged.sale_active === true || merged.sale_active === 'true';
+  const saleTypeRaw = merged.sale_type || merged.sale_discount_type || 'percentage';
+  const saleType: 'percentage' | 'fixed' = saleTypeRaw === 'fixed' ? 'fixed' : 'percentage';
+
+  const saleText = String(
+    merged.sale_text || merged.sale_title || DEFAULT_SALE_SETTINGS.sale_text
+  );
+
+  const percentNum =
+    merged.sale_discount_percent !== undefined
+      ? Number(merged.sale_discount_percent) || 0
+      : (saleType === 'percentage' && merged.sale_discount_amount !== undefined
+          ? Number(merged.sale_discount_amount) || 0
+          : 0);
+
+  const amountNum =
+    merged.sale_discount_amount !== undefined
+      ? Number(merged.sale_discount_amount) || 0
+      : 0;
+
+  return {
+    sale_active: saleActive,
+    sale_text: saleText,
+    sale_discount_percent: percentNum,
+    sale_type: saleType,
+    sale_discount_amount: amountNum
+  };
+}
+
+export async function fetchStoreSettings(): Promise<NormalizedStoreSaleSettings> {
+  // 1. Express Backend API (authoritative, no-store)
+  try {
+    const res = await withTimeout(fetch(`/api/store/settings?_t=${Date.now()}`, { cache: 'no-store' }), 4500, null as any);
+    if (res && res.ok) {
+      const data = await safeJson(res);
+      if (data && typeof data === 'object') {
+        const normalized = extractSaleSettings(data);
+        try {
+          localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
+        } catch {}
+        return normalized;
+      }
+    }
+  } catch (e) {
+    console.warn('Store settings API fetch notice:', e);
+  }
+
+  // 2. Direct Supabase fallback
+  try {
+    const client = getSupabase();
+    const { data: rows, error } = await client.from('store_settings').select('*');
+    if (!error && Array.isArray(rows)) {
+      const saleRow =
+        rows.find((s: any) => s.id === 'sale' || s.key === 'sale') ||
+        rows.find((s: any) => s.id === 'store_all' || s.key === 'all') ||
+        rows.find((s: any) => s.id === 'current');
+      if (saleRow) {
+        const normalized = extractSaleSettings(saleRow);
+        try {
+          localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
+        } catch {}
+        return normalized;
+      }
+    }
+  } catch (e) {
+    console.warn('Supabase store settings fetch notice:', e);
+  }
+
+  // 3. LocalStorage fallback
+  try {
+    const local = localStorage.getItem('matilda_store_settings');
+    if (local) {
+      return extractSaleSettings(JSON.parse(local));
+    }
+  } catch (e) {}
+
+  return { ...DEFAULT_SALE_SETTINGS };
+}
+
+export async function saveStoreSaleSettings(settings: Partial<NormalizedStoreSaleSettings>): Promise<NormalizedStoreSaleSettings> {
+  const normalized = extractSaleSettings(settings);
+  let backendOk = false;
+  let lastError = '';
+
+  // 1. Express Backend API (single atomic PUT)
+  try {
+    const res = await withTimeout(fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: getAdminAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify({ settings: normalized })
+    }), 6000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      if (res.ok) {
+        backendOk = true;
+      } else {
+        const body = await safeJson(res);
+        lastError = body?.error || `HTTP ${res.status}`;
+      }
+    }
+  } catch (e: any) {
+    lastError = e?.message || 'Backend unavailable';
+    console.warn('Backend save settings notice:', e);
+  }
+
+  // 2. Direct Supabase fallback ONLY if Express didn't already persist it
+  let supabaseOk = false;
+  if (!backendOk) {
+    try {
+      const client = getSupabase();
+      const nowIso = new Date().toISOString();
+      const { error: saleErr } = await client.from('store_settings').upsert({
+        id: 'sale',
+        key: 'sale',
+        sale_active: normalized.sale_active,
+        sale_title: normalized.sale_text,
+        sale_discount_type: normalized.sale_type,
+        sale_discount_amount: normalized.sale_type === 'fixed'
+          ? normalized.sale_discount_amount
+          : normalized.sale_discount_percent,
+        value: normalized,
+        updated_at: nowIso
+      }, { onConflict: 'id' });
+
+      if (saleErr) {
+        lastError = saleErr.message || lastError;
+      } else {
+        supabaseOk = true;
+        await client.from('store_settings').upsert({
+          id: 'store_all',
+          key: 'all',
+          value: normalized,
+          updated_at: nowIso
+        }, { onConflict: 'id' });
+      }
+    } catch (sbErr: any) {
+      lastError = sbErr?.message || lastError;
+      console.warn('Supabase save settings notice:', sbErr);
+    }
+  }
+
+  if (!backendOk && !supabaseOk) {
+    throw new Error(lastError || 'Failed to save store settings to server or Supabase.');
+  }
+
+  try {
+    localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
+  } catch (e) {}
+
+  broadcastSync({ type: 'SETTINGS_UPDATED', timestamp: Date.now() });
+  return normalized;
+}
+
 // --- Customers API ---
 export async function fetchAdminCustomers(): Promise<any[]> {
   try {
-    const res = await fetch('/api/admin/customers', {
+    const res = await withTimeout(fetch(`/api/admin/customers?_t=${Date.now()}`, {
       headers: getAdminAuthHeaders(),
-      credentials: 'include'
-    });
-    if (res.ok) {
+      credentials: 'include',
+      cache: 'no-store'
+    }), 5000, null as any);
+    if (res) handleUnauthorized(res);
+    if (res && res.ok) {
       const data = await safeJson(res);
       if (Array.isArray(data)) return data;
     }
@@ -1045,62 +1400,194 @@ export async function fetchAdminCustomers(): Promise<any[]> {
   return [];
 }
 
-export async function toggleCustomerBlacklist(phone: string): Promise<any> {
+export async function toggleCustomerBlacklist(
+  phone: string,
+  fallbackCustomer?: { name?: string; order_count?: number; total_spent?: number; is_blacklisted?: boolean }
+): Promise<any> {
+  let backendError = '';
+
+  // 1. Express Backend
   try {
-    const res = await fetch(`/api/admin/customers/${encodeURIComponent(phone)}/toggle-blacklist`, {
+    const res = await withTimeout(fetch(`/api/admin/customers/${encodeURIComponent(phone)}/toggle-blacklist`, {
       method: 'PUT',
       headers: getAdminAuthHeaders(),
       credentials: 'include'
-    });
-    if (res.ok) {
-      return await safeJson(res);
+    }), 5000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      const body = await safeJson(res);
+      if (res.ok && body) {
+        return body;
+      }
+      if (!res.ok) {
+        backendError = body?.error || `HTTP ${res.status}`;
+      }
     }
-  } catch (e) {}
+  } catch (e: any) {
+    backendError = e?.message || 'Backend unavailable';
+  }
 
+  // 2. Direct Supabase fallback (supports both existing rows and customers derived solely from orders)
   try {
     const client = getSupabase();
-    const { data: found } = await client.from('customers').select('*').eq('phone', phone).maybeSingle();
+    const { data: found, error: findErr } = await client.from('customers').select('*').eq('phone', phone).maybeSingle();
+    if (findErr) {
+      throw new Error(findErr.message || backendError || 'Failed to look up customer');
+    }
+
     if (found) {
       const newStatus = !found.is_blacklisted;
-      await client.from('customers').update({ is_blacklisted: newStatus }).eq('phone', phone);
-      return { ...found, is_blacklisted: newStatus };
+      const { data: updatedRow, error: updErr } = await client
+        .from('customers')
+        .update({ is_blacklisted: newStatus, updated_at: new Date().toISOString() })
+        .eq('phone', phone)
+        .select()
+        .single();
+      if (updErr) {
+        throw new Error(updErr.message || backendError || 'Failed to update customer blacklist status');
+      }
+      return updatedRow || { ...found, is_blacklisted: newStatus };
+    } else {
+      const nextStatus = fallbackCustomer ? !fallbackCustomer.is_blacklisted : true;
+      const newRow = {
+        phone,
+        name: fallbackCustomer?.name || 'Customer',
+        order_count: Number(fallbackCustomer?.order_count || 1),
+        total_spent: Number(fallbackCustomer?.total_spent || 0),
+        is_blacklisted: nextStatus,
+        updated_at: new Date().toISOString()
+      };
+      const { data: upsertedRow, error: upsErr } = await client
+        .from('customers')
+        .upsert(newRow, { onConflict: 'phone' })
+        .select()
+        .single();
+      if (upsErr) {
+        throw new Error(upsErr.message || backendError || 'Failed to save customer blacklist status');
+      }
+      return upsertedRow || newRow;
     }
-  } catch (e) {}
-
-  return null;
+  } catch (sbErr: any) {
+    throw new Error(sbErr?.message || backendError || 'Failed to update customer blacklist status');
+  }
 }
 
 // --- Promo Codes & Discounts API ---
-export async function fetchAdminPromos(): Promise<any[]> {
-  try {
-    const res = await fetch('/api/admin/promos', {
-      headers: getAdminAuthHeaders(),
-      credentials: 'include'
-    });
-    if (res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) return data;
-    }
-  } catch (e) {}
+export function sanitizeClientPromo(p: any) {
+  const code = String(p?.code || '').toUpperCase().trim();
+  const discountType = p?.discount_type === 'fixed' || p?.discount_type === 'bogo' ? p.discount_type : 'percentage';
+  const targetType = p?.target_type === 'specific' ? 'specific' : 'global';
+  const targetProducts = Array.isArray(p?.target_products)
+    ? p.target_products.map((x: any) => String(x).trim()).filter(Boolean)
+    : (typeof p?.target_products === 'string'
+        ? p.target_products.split(',').map((x: string) => x.trim()).filter(Boolean)
+        : []);
 
+  return {
+    code,
+    discount_type: discountType,
+    discount_percentage: Number(p?.discount_percentage) || 0,
+    discount_amount: Number(p?.discount_amount) || 0,
+    bogo_buy: Math.max(1, Number(p?.bogo_buy) || 1),
+    bogo_get: Math.max(1, Number(p?.bogo_get) || 1),
+    target_type: targetType,
+    target_products: targetType === 'specific' ? targetProducts : [],
+    is_active: p?.is_active !== false
+  };
+}
+
+function extractPromosFromRow(row: any): { list: any[] | null; initialized: boolean } {
+  if (!row || typeof row !== 'object') {
+    return { list: null, initialized: false };
+  }
+  const initialized = Boolean(row.value && typeof row.value === 'object' && row.value.initialized);
+
+  if (Array.isArray(row.promo_codes) && (row.promo_codes.length > 0 || !Array.isArray(row.value?.list))) {
+    return {
+      list: row.promo_codes.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo),
+      initialized: initialized || row.promo_codes.length > 0
+    };
+  }
+  if (row.value && Array.isArray(row.value.list)) {
+    return {
+      list: row.value.list.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo),
+      initialized: true
+    };
+  }
+  if (Array.isArray(row.value)) {
+    return {
+      list: row.value.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo),
+      initialized: true
+    };
+  }
+  if (initialized) {
+    return { list: [], initialized: true };
+  }
+  return { list: null, initialized: false };
+}
+
+export async function fetchAdminPromos(): Promise<any[]> {
+  // 1. Express Backend API (authoritative, reads both id='promos' and key='promos', zero-cache)
+  try {
+    const res = await withTimeout(fetch(`/api/admin/promos?_t=${Date.now()}`, {
+      headers: getAdminAuthHeaders(),
+      credentials: 'include',
+      cache: 'no-store'
+    }), 5000, null as any);
+    if (res) handleUnauthorized(res);
+    if (res && res.ok) {
+      const data = await safeJson(res);
+      if (Array.isArray(data)) {
+        const sanitized = data.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
+        try {
+          localStorage.setItem('matilda_promos', JSON.stringify(sanitized));
+          localStorage.setItem('matilda_promos_initialized', 'true');
+        } catch {}
+        return sanitized;
+      }
+    }
+  } catch (e) {
+    console.warn('API promos fetch notice:', e);
+  }
+
+  // 2. Direct Supabase fallback
   try {
     const client = getSupabase();
-    const { data: settingsData } = await client
+    const { data: rows, error } = await client
       .from('store_settings')
-      .select('promo_codes')
-      .eq('id', 'promos')
-      .maybeSingle();
+      .select('id, key, promo_codes, value, updated_at')
+      .or('id.eq.promos,key.eq.promos');
 
-    if (settingsData && Array.isArray(settingsData.promo_codes)) {
-      return settingsData.promo_codes;
+    if (!error && Array.isArray(rows) && rows.length > 0) {
+      const sorted = [...rows].sort((a, b) => {
+        if (a.id === 'promos' && b.id !== 'promos') return -1;
+        if (b.id === 'promos' && a.id !== 'promos') return 1;
+        return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+      });
+
+      for (const row of sorted) {
+        const extracted = extractPromosFromRow(row);
+        if (extracted.list !== null) {
+          try {
+            localStorage.setItem('matilda_promos', JSON.stringify(extracted.list));
+            if (extracted.initialized) localStorage.setItem('matilda_promos_initialized', 'true');
+          } catch {}
+          return extracted.list;
+        }
+      }
     }
-  } catch (e) {}
+  } catch (e) {
+    console.warn('Supabase promos fetch notice:', e);
+  }
 
+  // 3. LocalStorage fallback (including intentionally empty [])
   try {
     const local = localStorage.getItem('matilda_promos');
-    if (local) {
+    if (local !== null) {
       const parsed = JSON.parse(local);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
+      }
     }
   } catch (e) {}
 
@@ -1109,37 +1596,86 @@ export async function fetchAdminPromos(): Promise<any[]> {
       code: 'WELCOME10',
       discount_type: 'percentage',
       discount_percentage: 10,
+      discount_amount: 0,
+      bogo_buy: 1,
+      bogo_get: 1,
       target_type: 'global',
+      target_products: [],
       is_active: true
     }
   ];
 }
 
-export async function saveAdminPromos(promos: any[]): Promise<boolean> {
+export async function saveAdminPromos(promos: any[]): Promise<any[]> {
+  const sanitized = promos
+    .filter((p: any) => p && String(p.code || '').trim() !== '')
+    .map(sanitizeClientPromo);
+
+  let backendOk = false;
+  let savedList: any[] | null = null;
+  let lastError = '';
+
+  // 1. Express Backend API (authoritative write to Supabase + disk)
   try {
-    await fetch('/api/admin/promos', {
+    const res = await withTimeout(fetch('/api/admin/promos', {
       method: 'PUT',
       headers: getAdminAuthHeaders(),
       credentials: 'include',
-      body: JSON.stringify({ promos })
-    });
-  } catch (e) {}
+      body: JSON.stringify({ promos: sanitized })
+    }), 6000, null as any);
+    if (res) {
+      handleUnauthorized(res);
+      const body = await safeJson(res);
+      if (res.ok && body) {
+        backendOk = true;
+        savedList = Array.isArray(body.promos) ? body.promos.map(sanitizeClientPromo) : sanitized;
+      } else if (!res.ok) {
+        lastError = body?.error || `Server responded with HTTP ${res.status}`;
+      }
+    }
+  } catch (e: any) {
+    lastError = e?.message || 'Backend unavailable';
+    console.warn('Backend save promos notice:', e);
+  }
+
+  // 2. Direct Supabase fallback ONLY if Express backend didn't complete it
+  let supabaseOk = false;
+  if (!backendOk) {
+    try {
+      const client = getSupabase();
+      const { error: upsertErr } = await client.from('store_settings').upsert({
+        id: 'promos',
+        key: 'promos',
+        promo_codes: sanitized,
+        value: { list: sanitized, initialized: true },
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+
+      if (upsertErr) {
+        lastError = upsertErr.message || lastError;
+      } else {
+        supabaseOk = true;
+        savedList = sanitized;
+      }
+    } catch (sbErr: any) {
+      lastError = sbErr?.message || lastError;
+      console.warn('Supabase save promos notice:', sbErr);
+    }
+  }
+
+  if (!backendOk && !supabaseOk) {
+    throw new Error(lastError || 'Failed to save promo codes to server or Supabase.');
+  }
+
+  const finalPromos = savedList || sanitized;
 
   try {
-    const client = getSupabase();
-    await client.from('store_settings').upsert({
-      id: 'promos',
-      promo_codes: promos,
-      updated_at: new Date().toISOString()
-    }, { onConflict: 'id' });
-  } catch (e) {}
-
-  try {
-    localStorage.setItem('matilda_promos', JSON.stringify(promos));
+    localStorage.setItem('matilda_promos', JSON.stringify(finalPromos));
+    localStorage.setItem('matilda_promos_initialized', 'true');
   } catch (e) {}
 
   broadcastSync({ type: 'PROMOS_UPDATED', timestamp: Date.now() });
-  return true;
+  return finalPromos;
 }
 
 export const deleteOrderRecord = deleteAdminOrder;

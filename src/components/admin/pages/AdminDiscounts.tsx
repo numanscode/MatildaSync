@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { fetchAdminPromos, saveAdminPromos } from '../../../lib/adminApi';
-import { Pencil, Trash2, Plus, Loader2, Tag, Percent, Gift } from 'lucide-react';
+import { subscribeToSync } from '../../../lib/syncChannel';
+import { Pencil, Trash2, Plus, Loader2, AlertCircle } from 'lucide-react';
 import { AdminModal } from '../shared/AdminModal';
 import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
@@ -14,7 +15,9 @@ export const AdminDiscounts: React.FC = () => {
   const [editingPromoIndex, setEditingPromoIndex] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [deletingPromo, setDeletingPromo] = useState<any | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     code: '',
@@ -28,49 +31,59 @@ export const AdminDiscounts: React.FC = () => {
     is_active: true
   });
 
-  const fetchPromos = async () => {
+  const fetchPromos = useCallback(async () => {
     setLoading(true);
     try {
       const data = await fetchAdminPromos();
-      setPromos(data || []);
-    } catch (e) {
+      setPromos(Array.isArray(data) ? data : []);
+    } catch (e: any) {
       console.warn("Fetch promos notice:", e);
+      setActionError(e?.message || 'Failed to load promo codes.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchPromos();
-  }, []);
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'PROMOS_UPDATED') {
+        fetchPromos();
+      }
+    });
+    return () => unsubscribe();
+  }, [fetchPromos]);
 
   const savePromosData = async (updated: any[]) => {
     setIsSaving(true);
+    setActionError(null);
+    setModalError(null);
     try {
-      await saveAdminPromos(updated);
-      setPromos(updated);
-    } catch (e) {
-      console.warn("Save promos notice:", e);
+      const saved = await saveAdminPromos(updated);
+      setPromos(Array.isArray(saved) ? saved : updated);
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleOpenModal = (index: number | null = null) => {
-    if (index !== null) {
-      setEditingPromoIndex(index);
+  const handleOpenModal = (promoToEdit: any = null) => {
+    setModalError(null);
+    setActionError(null);
+    if (promoToEdit) {
+      const actualIndex = promos.findIndex((p) => p === promoToEdit || (p.code && promoToEdit.code && p.code === promoToEdit.code));
+      setEditingPromoIndex(actualIndex >= 0 ? actualIndex : null);
       setFormData({
-        code: promos[index].code || '',
-        discount_type: promos[index].discount_type || 'percentage',
-        discount_percentage: promos[index].discount_percentage || 0,
-        discount_amount: promos[index].discount_amount || 0,
-        bogo_buy: promos[index].bogo_buy || 1,
-        bogo_get: promos[index].bogo_get || 1,
-        target_type: promos[index].target_type || 'global',
-        target_products: Array.isArray(promos[index].target_products) 
-          ? promos[index].target_products.join(', ') 
-          : (promos[index].target_products || ''),
-        is_active: promos[index].is_active !== undefined ? promos[index].is_active : true
+        code: promoToEdit.code || '',
+        discount_type: promoToEdit.discount_type || 'percentage',
+        discount_percentage: Number(promoToEdit.discount_percentage) || 0,
+        discount_amount: Number(promoToEdit.discount_amount) || 0,
+        bogo_buy: Math.max(1, Number(promoToEdit.bogo_buy) || 1),
+        bogo_get: Math.max(1, Number(promoToEdit.bogo_get) || 1),
+        target_type: promoToEdit.target_type || 'global',
+        target_products: Array.isArray(promoToEdit.target_products)
+          ? promoToEdit.target_products.join(', ')
+          : (promoToEdit.target_products || ''),
+        is_active: promoToEdit.is_active !== false
       });
     } else {
       setEditingPromoIndex(null);
@@ -91,45 +104,79 @@ export const AdminDiscounts: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
+
+    const normalizedCode = formData.code.toUpperCase().trim();
+    if (!normalizedCode) {
+      setModalError('Please enter a valid promo code.');
+      return;
+    }
+
+    const duplicateIdx = promos.findIndex(
+      (p, idx) => String(p.code || '').toUpperCase().trim() === normalizedCode && idx !== editingPromoIndex
+    );
+    if (duplicateIdx !== -1) {
+      setModalError(`Promo code "${normalizedCode}" already exists. Edit the existing code or choose another name.`);
+      return;
+    }
+
     const cleanedTargetProducts = formData.target_type === 'specific'
       ? formData.target_products.split(',').map(s => s.trim()).filter(Boolean)
       : [];
 
     const promoPayload = {
       ...formData,
-      code: formData.code.toUpperCase().trim(),
+      code: normalizedCode,
+      discount_percentage: Number(formData.discount_percentage) || 0,
+      discount_amount: Number(formData.discount_amount) || 0,
+      bogo_buy: Math.max(1, Number(formData.bogo_buy) || 1),
+      bogo_get: Math.max(1, Number(formData.bogo_get) || 1),
       target_products: cleanedTargetProducts
     };
 
-    let updatedPromos = [...promos];
-    if (editingPromoIndex !== null) {
+    const updatedPromos = [...promos];
+    if (editingPromoIndex !== null && editingPromoIndex >= 0 && editingPromoIndex < updatedPromos.length) {
       updatedPromos[editingPromoIndex] = promoPayload;
     } else {
       updatedPromos.push(promoPayload);
     }
-    
-    await savePromosData(updatedPromos);
-    setIsModalOpen(false);
+
+    try {
+      await savePromosData(updatedPromos);
+      setIsModalOpen(false);
+    } catch (err: any) {
+      console.error("Failed to save promo code:", err);
+      setModalError(err?.message || 'Failed to persist promo code to database. Please try again.');
+    }
   };
 
   const executeDelete = async () => {
-    if (deletingIndex === null) return;
-    const updatedPromos = promos.filter((_, i) => i !== deletingIndex);
-    await savePromosData(updatedPromos);
-    setDeletingIndex(null);
+    if (!deletingPromo) return;
+    const targetCode = String(deletingPromo.code || '').toUpperCase().trim();
+    const updatedPromos = promos.filter((p) => p !== deletingPromo && String(p.code || '').toUpperCase().trim() !== targetCode);
+    try {
+      await savePromosData(updatedPromos);
+      setDeletingPromo(null);
+    } catch (err: any) {
+      console.error("Failed to delete promo code:", err);
+      setActionError(err?.message || 'Failed to delete promo code from database.');
+      setDeletingPromo(null);
+    }
   };
 
   const filteredPromos = useMemo(() => {
-    return promos.filter(p => 
-      (p.code && p.code.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (p.discount_type && p.discount_type.toLowerCase().includes(searchQuery.toLowerCase()))
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return promos;
+    return promos.filter(p =>
+      (p.code && p.code.toLowerCase().includes(q)) ||
+      (p.discount_type && p.discount_type.toLowerCase().includes(q))
     );
   }, [promos, searchQuery]);
 
   const stats = useMemo(() => {
     const total = promos.length;
     const active = promos.filter(p => p.is_active !== false).length;
-    const percentageType = promos.filter(p => p.discount_type === 'percentage').length;
+    const percentageType = promos.filter(p => !p.discount_type || p.discount_type === 'percentage').length;
     return { total, active, percentageType };
   }, [promos]);
 
@@ -151,6 +198,16 @@ export const AdminDiscounts: React.FC = () => {
           <span>new promo code</span>
         </button>
       </div>
+
+      {actionError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -184,8 +241,8 @@ export const AdminDiscounts: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {filteredPromos.map((p, index) => (
-                <tr key={index} className="hover:bg-white transition-colors">
+              {filteredPromos.map((p) => (
+                <tr key={p.code} className="hover:bg-white transition-colors">
                   <td className="p-4 font-mono font-bold text-sm text-[var(--border-admin)]">
                     {p.code}
                   </td>
@@ -198,21 +255,21 @@ export const AdminDiscounts: React.FC = () => {
                     {p.target_type === 'specific' ? 'Selected Products' : 'Storewide (All)'}
                   </td>
                   <td className="p-4">
-                    <AdminBadge variant={p.is_active ? 'active' : 'inactive'}>
-                      {p.is_active ? 'Active' : 'Inactive'}
+                    <AdminBadge variant={p.is_active !== false ? 'active' : 'inactive'}>
+                      {p.is_active !== false ? 'Active' : 'Inactive'}
                     </AdminBadge>
                   </td>
                   <td className="p-4 text-right">
                     <div className="flex items-center justify-end gap-2">
                       <button 
-                        onClick={() => handleOpenModal(index)} 
+                        onClick={() => handleOpenModal(p)} 
                         className="p-1.5 text-gray-500 hover:text-[var(--border-admin)] hover:bg-gray-100 rounded-lg transition-colors"
                         title="Edit"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
                       <button 
-                        onClick={() => setDeletingIndex(index)} 
+                        onClick={() => setDeletingPromo(p)} 
                         className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                         title="Delete"
                       >
@@ -362,6 +419,13 @@ export const AdminDiscounts: React.FC = () => {
             </label>
           </div>
 
+          {modalError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2.5 rounded-xl text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
+
           <div className="pt-4 border-t border-gray-100 flex gap-3">
             <button
               type="button"
@@ -384,10 +448,10 @@ export const AdminDiscounts: React.FC = () => {
 
       {/* Delete Promo Confirmation Modal */}
       <AdminConfirmModal
-        isOpen={deletingIndex !== null}
-        onClose={() => setDeletingIndex(null)}
+        isOpen={!!deletingPromo}
+        onClose={() => setDeletingPromo(null)}
         onConfirm={executeDelete}
-        title="delete promo code?"
+        title={deletingPromo?.code ? `delete "${deletingPromo.code}"?` : 'delete promo code?'}
         message="This discount code will be removed from the store and will no longer be redeemable at checkout."
         confirmLabel="Delete Promo"
         isDestructive={true}

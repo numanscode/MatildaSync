@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Pencil, Trash2, Plus, Loader2, Image as ImageIcon, Check, Filter, Layers, RefreshCw } from 'lucide-react';
+import { Pencil, Trash2, Plus, Loader2, Image as ImageIcon, RefreshCw, AlertCircle } from 'lucide-react';
 import { useAdminProducts } from '../../../hooks/useAdminProducts';
 import { useCollection } from '../../../context/CollectionContext';
-import { getAdminAuthHeaders, uploadFileToStorage } from '../../../lib/adminApi';
+import { uploadFileToStorage } from '../../../lib/adminApi';
+import { subscribeToSync } from '../../../lib/syncChannel';
 import { AdminModal } from '../shared/AdminModal';
 import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
@@ -23,6 +24,8 @@ export const AdminProducts: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [deletingProduct, setDeletingProduct] = useState<any>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     title: '',
@@ -45,9 +48,17 @@ export const AdminProducts: React.FC = () => {
 
   useEffect(() => {
     fetchProducts();
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'CATALOGUE_UPDATED') {
+        fetchProducts();
+      }
+    });
+    return () => unsubscribe();
   }, [fetchProducts]);
 
   const handleOpenModal = (product: any = null) => {
+    setModalError(null);
+    setActionError(null);
     if (product) {
       setEditingProduct(product);
       const normalizedVars = Array.isArray(product.variants) && product.variants.length > 0
@@ -106,11 +117,14 @@ export const AdminProducts: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
+    setModalError(null);
+    setActionError(null);
     try {
       await saveProduct(formData, editingProduct?.id);
       setIsModalOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save product:', err);
+      setModalError(err?.message || 'Failed to save product to database.');
     } finally {
       setIsSaving(false);
     }
@@ -119,11 +133,14 @@ export const AdminProducts: React.FC = () => {
   const confirmAndExecuteDelete = async () => {
     if (!deletingProduct) return;
     setIsDeleting(true);
+    setActionError(null);
     try {
       await deleteProduct(deletingProduct.id, deletingProduct.slug);
       setDeletingProduct(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete product:', err);
+      setActionError(err?.message || `Failed to delete "${deletingProduct.title}".`);
+      setDeletingProduct(null);
     } finally {
       setIsDeleting(false);
     }
@@ -141,7 +158,7 @@ export const AdminProducts: React.FC = () => {
 
   const removeArrayItem = (index: number, field: 'details' | 'galleryImages') => {
     const updated = formData[field].filter((_, i) => i !== index);
-    setFormData({ ...formData, [field]: updated.length > 0 ? updated : [''] });
+    setFormData({ ...formData, [field]: field === 'details' && updated.length === 0 ? [''] : updated });
   };
 
   const handleVariantChange = (index: number, key: string, value: any) => {
@@ -163,6 +180,7 @@ export const AdminProducts: React.FC = () => {
     if (!file) return;
 
     setIsUploading(true);
+    setModalError(null);
     try {
       const uploadedUrl = await uploadFileToStorage(file, 'catalog');
       if (!uploadedUrl || uploadedUrl.startsWith('data:')) {
@@ -176,7 +194,7 @@ export const AdminProducts: React.FC = () => {
       }
     } catch (err: any) {
       console.error("Storage upload failed:", err);
-      alert(`Image upload to Supabase Storage failed: ${err.message || 'Please verify connection and try again'}`);
+      setModalError(`Image upload failed: ${err?.message || 'Please verify connection and try again.'}`);
     } finally {
       setIsUploading(false);
       if (e.target) e.target.value = '';
@@ -264,6 +282,18 @@ export const AdminProducts: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {(actionError || error) && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError || error}</span>
+          </div>
+          {actionError && (
+            <button onClick={() => setActionError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+          )}
+        </div>
+      )}
 
       {/* Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -754,6 +784,13 @@ export const AdminProducts: React.FC = () => {
               Victorian Frame Accent
             </label>
           </div>
+
+          {modalError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2.5 rounded-xl text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
 
           {/* Submit */}
           <div className="pt-4 border-t border-gray-100 flex gap-3">

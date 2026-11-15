@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { fetchAdminCustomers, toggleCustomerBlacklist, fetchAllOrders } from '../../../lib/adminApi';
-import { Users, UserX, ShieldCheck, Phone, RefreshCw, MessageCircle } from 'lucide-react';
+import { subscribeToSync } from '../../../lib/syncChannel';
+import { RefreshCw, MessageCircle, AlertCircle } from 'lucide-react';
 import { AdminSearch } from '../shared/AdminSearch';
 import { AdminStatCard } from '../shared/AdminStatCard';
 import { AdminBadge } from '../shared/AdminBadge';
@@ -13,8 +14,9 @@ export const AdminCustomers: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'blacklisted'>('all');
   const [pendingTogglePhone, setPendingTogglePhone] = useState<string | null>(null);
   const [toggling, setToggling] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const fetchCustomers = async () => {
+  const fetchCustomers = useCallback(async () => {
     setLoading(true);
     try {
       let customerList = await fetchAdminCustomers();
@@ -44,30 +46,39 @@ export const AdminCustomers: React.FC = () => {
         customerList = Array.from(custMap.values());
       }
       setCustomers(customerList);
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Customers fetch notice:', err);
+      setActionError(err?.message || 'Failed to load customer directory.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchCustomers();
-  }, []);
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'ORDERS_UPDATED') {
+        fetchCustomers();
+      }
+    });
+    return () => unsubscribe();
+  }, [fetchCustomers]);
 
   const handleToggleBlacklist = async () => {
     if (!pendingTogglePhone) return;
     setToggling(true);
+    setActionError(null);
+    const existing = customers.find(c => c.phone === pendingTogglePhone);
     try {
-      const updated = await toggleCustomerBlacklist(pendingTogglePhone);
+      const updated = await toggleCustomerBlacklist(pendingTogglePhone, existing);
       if (updated) {
-        setCustomers(prev => prev.map(c => c.phone === pendingTogglePhone ? { ...c, is_blacklisted: updated.is_blacklisted } : c));
-      } else {
-        setCustomers(prev => prev.map(c => c.phone === pendingTogglePhone ? { ...c, is_blacklisted: !c.is_blacklisted } : c));
+        setCustomers(prev => prev.map(c => c.phone === pendingTogglePhone ? { ...c, ...updated, is_blacklisted: updated.is_blacklisted } : c));
       }
       setPendingTogglePhone(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error toggling customer blacklist:", err);
+      setActionError(err?.message || 'Failed to update customer blacklist status.');
+      setPendingTogglePhone(null);
     } finally {
       setToggling(false);
     }
@@ -128,6 +139,16 @@ export const AdminCustomers: React.FC = () => {
           <span>Refresh</span>
         </button>
       </div>
+
+      {actionError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

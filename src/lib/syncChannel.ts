@@ -74,6 +74,7 @@ export function subscribeToSync(onEvent: (event: SyncEvent) => void): () => void
     window.addEventListener('matilda-settings-updated', windowHandler);
     window.addEventListener('matilda-categories-updated', windowHandler);
     window.addEventListener('matilda-promos-updated', windowHandler);
+    window.addEventListener('matilda-orders-updated', windowHandler);
   }
 
   return () => {
@@ -85,6 +86,7 @@ export function subscribeToSync(onEvent: (event: SyncEvent) => void): () => void
       window.removeEventListener('matilda-settings-updated', windowHandler);
       window.removeEventListener('matilda-categories-updated', windowHandler);
       window.removeEventListener('matilda-promos-updated', windowHandler);
+      window.removeEventListener('matilda-orders-updated', windowHandler);
     }
   };
 }

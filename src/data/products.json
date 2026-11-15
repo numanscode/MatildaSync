@@ -28,7 +28,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:39:53.919+00:00",
-    "updated_at": "2026-09-17T11:39:53.919+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786829635659",
@@ -60,7 +60,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:33:56.52+00:00",
-    "updated_at": "2026-09-14T11:33:56.52+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "golden-studs-",
@@ -91,7 +91,73 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:35:25.403+00:00",
-    "updated_at": "2026-09-14T11:35:25.403+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786828872628",
+    "slug": "prod_1786828872628",
+    "title": "mini butterfly pendant",
+    "collection": "women",
+    "category": "pendants",
+    "price": 159,
+    "stock_count": 0,
+    "description": "A mini butterfly pendant offers a delicate, understated take on classic winged motifs, combining dainty proportions with graceful symmetry for a subtle everyday accessory.",
+    "details": [
+      "Dainty Scale",
+      "Clean Wing Symmetry",
+      "Integrated Bail"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788886859028-9rqf0j.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788886887314-mof5ci.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "Free size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:36:11.379+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786870172722",
+    "slug": "prod_1786870172722",
+    "title": "small sizes keepsake heart pendant",
+    "collection": "women",
+    "category": "pendants",
+    "price": 159,
+    "stock_count": 15,
+    "description": "A keepsake heart pendant is a sentimental and timeless piece of jewelry designed to hold personal memories close to your heart. Featuring a classic heart shape, it often serves as a locket or a memorial piece where you can securely store a tiny photo, a small note, or a meaningful token. Combining profound emotional value with graceful craftsmanship, it makes a deeply personal accessory or a treasured gift for someone special.",
+    "details": [
+      "Opening locket or compartment for personal mementos",
+      "Meaningful and deeply personal gift option",
+      "Secure closure to keep precious contents safe"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890100929-0656fa.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890119930-eq123.jpeg",
+    "galleryImages": [
+      "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890137017-up5vp.jpeg"
+    ],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "Free size",
+        "stock": 15,
+        "inStock": true
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-08T17:55:41.194+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786828593893",
@@ -123,7 +189,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:42:28.497+00:00",
-    "updated_at": "2026-09-17T11:42:28.497+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786886938514",
@@ -155,7 +221,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:32:10.844+00:00",
-    "updated_at": "2026-09-14T11:32:10.844+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786824810310",
@@ -187,7 +253,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:35:06.302+00:00",
-    "updated_at": "2026-09-14T11:35:06.302+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786822207499",
@@ -220,39 +286,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:35:34.207+00:00",
-    "updated_at": "2026-09-14T11:35:34.207+00:00"
-  },
-  {
-    "id": "prod_1786828872628",
-    "slug": "prod_1786828872628",
-    "title": "mini butterfly pendant",
-    "collection": "women",
-    "category": "pendants",
-    "price": 159,
-    "stock_count": 0,
-    "description": "A mini butterfly pendant offers a delicate, understated take on classic winged motifs, combining dainty proportions with graceful symmetry for a subtle everyday accessory.",
-    "details": [
-      "Dainty Scale",
-      "Clean Wing Symmetry",
-      "Integrated Bail"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788886859028-9rqf0j.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788886887314-mof5ci.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "Free size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:36:11.379+00:00",
-    "updated_at": "2026-09-14T11:36:11.379+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786870408005",
@@ -284,7 +318,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:39:28.911+00:00",
-    "updated_at": "2026-09-17T11:39:28.911+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786885325276",
@@ -346,41 +380,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:33:33.069+00:00",
-    "updated_at": "2026-09-14T11:33:33.069+00:00"
-  },
-  {
-    "id": "prod_1786870172722",
-    "slug": "prod_1786870172722",
-    "title": "small sizes keepsake heart pendant",
-    "collection": "women",
-    "category": "pendants",
-    "price": 159,
-    "stock_count": 15,
-    "description": "A keepsake heart pendant is a sentimental and timeless piece of jewelry designed to hold personal memories close to your heart. Featuring a classic heart shape, it often serves as a locket or a memorial piece where you can securely store a tiny photo, a small note, or a meaningful token. Combining profound emotional value with graceful craftsmanship, it makes a deeply personal accessory or a treasured gift for someone special.",
-    "details": [
-      "Opening locket or compartment for personal mementos",
-      "Meaningful and deeply personal gift option",
-      "Secure closure to keep precious contents safe"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890100929-0656fa.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890119930-eq123.jpeg",
-    "galleryImages": [
-      "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788890137017-up5vp.jpeg"
-    ],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "Free size",
-        "stock": 15,
-        "inStock": true
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-08T17:55:41.194+00:00",
-    "updated_at": "2026-09-08T17:55:41.194+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786825127272",
@@ -412,7 +412,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:35:00.004+00:00",
-    "updated_at": "2026-09-14T11:35:00.004+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786870590568",
@@ -444,7 +444,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:40:15.07+00:00",
-    "updated_at": "2026-09-17T11:40:15.07+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786827794259",
@@ -477,7 +477,103 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:34:33.996+00:00",
-    "updated_at": "2026-09-14T11:34:33.996+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786886695694",
+    "slug": "prod_1786886695694",
+    "title": "golden sea snail arm cuff",
+    "collection": "women",
+    "category": "cuffs",
+    "price": 139,
+    "stock_count": 0,
+    "description": "Bring the effortless, organic beauty of the ocean to your style with our Golden Sea Snail Arm Cuff. Inspired by the mesmerizing, natural geometry of marine shells, this sculptural statement piece wraps fluidly around the arm for a look that is both whimsical and deeply sophisticated.",
+    "details": [
+      "Nautilus & Snail-Inspired Silhouette",
+      "Lightweight Durability",
+      "Contoured & Adjustable Fit"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888567545-dvr8p8.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888579669-ldx6nd.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "high quality stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "One Size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-11T07:51:08.509+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786885818729",
+    "slug": "prod_1786885818729",
+    "title": "golden spiral cuff",
+    "collection": "women",
+    "category": "cuffs",
+    "price": 189,
+    "stock_count": 0,
+    "description": "Make a bold yet graceful statement with our Golden Spiral Cuff. Inspired by the organic shapes found in nature, this striking piece wraps fluidly around the wrist, combining sculptural artistry with timeless metallic shine.",
+    "details": [
+      "durable & Lightweight",
+      "avoid water contact and humidity",
+      "sculptural Spiral Design"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888400768-dayfev.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888409743-b5f9ql.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "golden bakelite",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "Free size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:30:41.102+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786829856528",
+    "slug": "prod_1786829856528",
+    "title": "gothic star pendant",
+    "collection": "both",
+    "category": "pendants",
+    "price": 169,
+    "stock_count": 0,
+    "description": "A star gothic pendant combines celestial symmetry with dark, edgy aesthetics, featuring sharp geometric lines and moody metallic finishes for an unmistakable alternative statement.",
+    "details": [
+      "Sharp Geometric Star Motif",
+      "Deep Contrast Finishes",
+      "Ornate Skeletal Framing"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889694806-088saq.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889713457-6ljit9.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "Stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "Free size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:32:19.968+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786870759558",
@@ -509,7 +605,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:07:52.748+00:00",
-    "updated_at": "2026-09-08T17:10:56.873+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786873314488",
@@ -549,7 +645,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:33:13.908+00:00",
-    "updated_at": "2026-09-08T17:33:13.908+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786871517252",
@@ -583,7 +679,39 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:34:05.123+00:00",
-    "updated_at": "2026-09-14T11:34:05.123+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786886190359",
+    "slug": "prod_1786886190359",
+    "title": "classic arm cuff",
+    "collection": "women",
+    "category": "cuffs",
+    "price": 139,
+    "stock_count": 0,
+    "description": "Elevate your accessory game with our Classic Arm Cuff, a bold and sophisticated statement piece designed to celebrate ancient artistry with a modern edge. Perfect for warm-weather styling, festivals, or adding a dramatic flair to evening wear, this sleek band sits gracefully on the upper arm or forearm for an unforgettable look.",
+    "details": [
+      "sleek & Minimalist Design",
+      "adjustable & Secure Fit",
+      "premium Metallic Shine"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888435128-8gtnz9.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888456222-jjhma.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "high quality stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "free size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:34:19.482+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786873979197",
@@ -615,7 +743,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:40:39.033+00:00",
-    "updated_at": "2026-09-17T11:40:39.033+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786874264285",
@@ -647,7 +775,71 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:36:13.157+00:00",
-    "updated_at": "2026-09-08T17:36:13.157+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "prod_1786825557123",
+    "slug": "prod_1786825557123",
+    "title": "gothic spider pendant",
+    "collection": "both",
+    "category": "pendants",
+    "price": 169,
+    "stock_count": 3,
+    "description": "a striking spider pendant paired with a detachable \nsilver chain offers the ultimate gothic-chic or edgy modern versatility, letting you completely transform the vibe of the piece from dark romance to sleek industrial edge.",
+    "details": [
+      "spiderman-esque",
+      "gothic look",
+      "everyday carry"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887604109-rhmu0d.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887618182-e3ioqs.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "stainless steel",
+    "variants": [
+      {
+        "id": "v1",
+        "name": "free size",
+        "stock": 3,
+        "inStock": true
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:34:52.428+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
+  },
+  {
+    "id": "matilda-msrmjhy8",
+    "slug": "golden-waist-chain",
+    "title": "golden waist chain",
+    "collection": "women",
+    "category": "waist-chains",
+    "price": 199,
+    "stock_count": 0,
+    "description": "a statement golden waist chain featuring detailed medallion links. Fully adjustable from XXS to XXL to sit comfortably and securely on your waist.",
+    "details": [
+      "adjustable fit from XXS to XXL",
+      "intricate patterned medallion links",
+      "secure lobster clasp closure"
+    ],
+    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887334636-e6tl9m.jpeg",
+    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887351564-ik6tvp.jpeg",
+    "galleryImages": [],
+    "imageFit": "cover",
+    "hasVictorianFrame": false,
+    "material": "gold toned metal",
+    "variants": [
+      {
+        "id": "v2",
+        "name": "free size",
+        "stock": 0,
+        "inStock": false
+      }
+    ],
+    "isFeatured": false,
+    "created_at": "2026-09-14T11:35:14.856+00:00",
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786828141597",
@@ -679,7 +871,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:19:13.563+00:00",
-    "updated_at": "2026-09-08T17:19:13.563+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786829102146",
@@ -711,7 +903,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:19:55.457+00:00",
-    "updated_at": "2026-09-08T17:19:55.457+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786829392708",
@@ -743,7 +935,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:31:51.015+00:00",
-    "updated_at": "2026-09-14T11:31:51.015+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786873702719",
@@ -775,7 +967,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:33:18.324+00:00",
-    "updated_at": "2026-09-14T11:33:18.324+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786869482686",
@@ -807,7 +999,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:34:11.988+00:00",
-    "updated_at": "2026-09-14T11:34:11.988+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786888756680",
@@ -965,199 +1157,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-17T11:41:22.073+00:00",
-    "updated_at": "2026-09-17T11:41:22.073+00:00"
-  },
-  {
-    "id": "prod_1786886695694",
-    "slug": "prod_1786886695694",
-    "title": "golden sea snail arm cuff",
-    "collection": "women",
-    "category": "cuffs",
-    "price": 139,
-    "stock_count": 0,
-    "description": "Bring the effortless, organic beauty of the ocean to your style with our Golden Sea Snail Arm Cuff. Inspired by the mesmerizing, natural geometry of marine shells, this sculptural statement piece wraps fluidly around the arm for a look that is both whimsical and deeply sophisticated.",
-    "details": [
-      "Nautilus & Snail-Inspired Silhouette",
-      "Lightweight Durability",
-      "Contoured & Adjustable Fit"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888567545-dvr8p8.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888579669-ldx6nd.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "high quality stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "One Size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-11T07:51:08.509+00:00",
-    "updated_at": "2026-09-11T07:51:08.509+00:00"
-  },
-  {
-    "id": "prod_1786885818729",
-    "slug": "prod_1786885818729",
-    "title": "golden spiral cuff",
-    "collection": "women",
-    "category": "cuffs",
-    "price": 189,
-    "stock_count": 0,
-    "description": "Make a bold yet graceful statement with our Golden Spiral Cuff. Inspired by the organic shapes found in nature, this striking piece wraps fluidly around the wrist, combining sculptural artistry with timeless metallic shine.",
-    "details": [
-      "durable & Lightweight",
-      "avoid water contact and humidity",
-      "sculptural Spiral Design"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888400768-dayfev.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888409743-b5f9ql.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "golden bakelite",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "Free size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:30:41.102+00:00",
-    "updated_at": "2026-09-14T11:30:41.102+00:00"
-  },
-  {
-    "id": "prod_1786829856528",
-    "slug": "prod_1786829856528",
-    "title": "gothic star pendant",
-    "collection": "both",
-    "category": "pendants",
-    "price": 169,
-    "stock_count": 0,
-    "description": "A star gothic pendant combines celestial symmetry with dark, edgy aesthetics, featuring sharp geometric lines and moody metallic finishes for an unmistakable alternative statement.",
-    "details": [
-      "Sharp Geometric Star Motif",
-      "Deep Contrast Finishes",
-      "Ornate Skeletal Framing"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889694806-088saq.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889713457-6ljit9.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "Stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "Free size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:32:19.968+00:00",
-    "updated_at": "2026-09-14T11:32:19.968+00:00"
-  },
-  {
-    "id": "prod_1786886190359",
-    "slug": "prod_1786886190359",
-    "title": "classic arm cuff",
-    "collection": "women",
-    "category": "cuffs",
-    "price": 139,
-    "stock_count": 0,
-    "description": "Elevate your accessory game with our Classic Arm Cuff, a bold and sophisticated statement piece designed to celebrate ancient artistry with a modern edge. Perfect for warm-weather styling, festivals, or adding a dramatic flair to evening wear, this sleek band sits gracefully on the upper arm or forearm for an unforgettable look.",
-    "details": [
-      "sleek & Minimalist Design",
-      "adjustable & Secure Fit",
-      "premium Metallic Shine"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888435128-8gtnz9.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888456222-jjhma.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "high quality stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "free size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:34:19.482+00:00",
-    "updated_at": "2026-09-14T11:34:19.482+00:00"
-  },
-  {
-    "id": "prod_1786825557123",
-    "slug": "prod_1786825557123",
-    "title": "gothic spider pendant",
-    "collection": "both",
-    "category": "pendants",
-    "price": 169,
-    "stock_count": 3,
-    "description": "a striking spider pendant paired with a detachable \nsilver chain offers the ultimate gothic-chic or edgy modern versatility, letting you completely transform the vibe of the piece from dark romance to sleek industrial edge.",
-    "details": [
-      "spiderman-esque",
-      "gothic look",
-      "everyday carry"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887604109-rhmu0d.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887618182-e3ioqs.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "stainless steel",
-    "variants": [
-      {
-        "id": "v1",
-        "name": "free size",
-        "stock": 3,
-        "inStock": true
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:34:52.428+00:00",
-    "updated_at": "2026-09-14T11:34:52.428+00:00"
-  },
-  {
-    "id": "matilda-msrmjhy8",
-    "slug": "golden-waist-chain",
-    "title": "golden waist chain",
-    "collection": "women",
-    "category": "waist-chains",
-    "price": 199,
-    "stock_count": 0,
-    "description": "a statement golden waist chain featuring detailed medallion links. Fully adjustable from XXS to XXL to sit comfortably and securely on your waist.",
-    "details": [
-      "adjustable fit from XXS to XXL",
-      "intricate patterned medallion links",
-      "secure lobster clasp closure"
-    ],
-    "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887334636-e6tl9m.jpeg",
-    "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788887351564-ik6tvp.jpeg",
-    "galleryImages": [],
-    "imageFit": "cover",
-    "hasVictorianFrame": false,
-    "material": "gold toned metal",
-    "variants": [
-      {
-        "id": "v2",
-        "name": "free size",
-        "stock": 0,
-        "inStock": false
-      }
-    ],
-    "isFeatured": false,
-    "created_at": "2026-09-14T11:35:14.856+00:00",
-    "updated_at": "2026-09-14T11:35:14.856+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786889479069",
@@ -1189,7 +1189,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:10:21.981+00:00",
-    "updated_at": "2026-09-08T17:10:56.873+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786869157046",
@@ -1224,7 +1224,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:32:30.398+00:00",
-    "updated_at": "2026-09-14T11:32:30.398+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786875270181",
@@ -1286,7 +1286,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:33:45.138+00:00",
-    "updated_at": "2026-09-14T11:33:45.138+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786887801974",
@@ -1320,7 +1320,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:05:49.333+00:00",
-    "updated_at": "2026-09-08T17:10:56.873+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786889669275",
@@ -1352,7 +1352,7 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-08T17:45:32.64+00:00",
-    "updated_at": "2026-09-08T17:45:32.64+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   },
   {
     "id": "prod_1786887190227",
@@ -1386,6 +1386,6 @@
     ],
     "isFeatured": false,
     "created_at": "2026-09-14T11:32:01.347+00:00",
-    "updated_at": "2026-09-14T11:32:01.347+00:00"
+    "updated_at": "2026-11-15T22:09:46.837+00:00"
   }
 ]

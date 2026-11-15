@@ -22,8 +22,10 @@ import {
   DollarSign,
   Phone,
   RotateCw,
-  Sparkles
+  Sparkles,
+  AlertCircle
 } from 'lucide-react';
+import { subscribeToSync } from '../../../lib/syncChannel';
 import { AdminModal } from '../shared/AdminModal';
 import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
@@ -55,14 +57,16 @@ export const AdminOrders: React.FC = () => {
   // Deletion Modal State
   const [deleteModalOrder, setDeleteModalOrder] = useState<any>(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const fetchOrders = async (showLoading = true) => {
     if (showLoading) setLoading(true);
     try {
       const loadedOrders = await fetchAllOrders();
       setOrders(loadedOrders);
-    } catch (e) {
+    } catch (e: any) {
       console.error("Error fetching orders:", e);
+      setActionError(e?.message || 'Failed to load orders.');
     } finally {
       if (showLoading) setLoading(false);
     }
@@ -70,11 +74,13 @@ export const AdminOrders: React.FC = () => {
 
   const handleManualSync = async () => {
     setSyncing(true);
+    setActionError(null);
     try {
       await syncUnsyncedOrders();
       await fetchOrders(false);
-    } catch (e) {
+    } catch (e: any) {
       console.warn("Manual sync notice:", e);
+      setActionError(e?.message || 'Failed to sync orders.');
     } finally {
       setSyncing(false);
     }
@@ -93,13 +99,21 @@ export const AdminOrders: React.FC = () => {
     };
     window.addEventListener('focus', onFocus);
 
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'ORDERS_UPDATED') {
+        fetchOrders(false);
+      }
+    });
+
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      unsubscribe();
     };
   }, []);
 
   const handleUpdateStatus = async (id: string, status: string, additionalData: any = {}) => {
+    setActionError(null);
     try {
       const updateData = await updateOrderStatus(id, status, additionalData);
 
@@ -110,27 +124,31 @@ export const AdminOrders: React.FC = () => {
       }
 
       return updateData;
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setActionError(e?.message || 'Failed to update order status.');
+      throw e;
     }
   };
 
   const handleDeleteOrder = async () => {
     if (!deleteModalOrder) return;
     setDeletingOrder(true);
+    setActionError(null);
     try {
       const idToDelete = deleteModalOrder.id || deleteModalOrder.order_number;
-      await deleteOrderRecord(idToDelete);
+      await deleteOrderRecord(idToDelete, deleteModalOrder.order_number);
 
-      setOrders(prev => prev.filter(o => o.id !== idToDelete && o.order_number !== idToDelete));
-      if (selectedOrder && (selectedOrder.id === idToDelete || selectedOrder.order_number === idToDelete)) {
+      setOrders(prev => prev.filter(o => o.id !== idToDelete && o.order_number !== idToDelete && o.order_number !== deleteModalOrder.order_number));
+      if (selectedOrder && (selectedOrder.id === idToDelete || selectedOrder.order_number === idToDelete || selectedOrder.order_number === deleteModalOrder.order_number)) {
         setSelectedOrder(null);
       }
 
       setDeleteModalOrder(null);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      alert('Error deleting order record.');
+      setActionError(e?.message || 'Error deleting order record.');
+      setDeleteModalOrder(null);
     } finally {
       setDeletingOrder(false);
     }
@@ -386,6 +404,8 @@ export const AdminOrders: React.FC = () => {
       }
 
       setShippingModalOrder(null);
+    } catch {
+      // Error displayed via actionError banner
     } finally {
       setUpdatingShipment(false);
     }
@@ -415,6 +435,8 @@ export const AdminOrders: React.FC = () => {
       }
 
       setRejectionModalOrder(null);
+    } catch {
+      // Error displayed via actionError banner
     } finally {
       setUpdatingRejection(false);
     }
@@ -518,6 +540,16 @@ export const AdminOrders: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button onClick={() => setActionError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+        </div>
+      )}
 
       {/* Orders Quick KPI Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">

@@ -1,0 +1,24 @@
+[
+  {
+    "code": "WELCOME10",
+    "discount_type": "percentage",
+    "discount_percentage": 10,
+    "discount_amount": 0,
+    "bogo_buy": 1,
+    "bogo_get": 1,
+    "target_type": "global",
+    "target_products": [],
+    "is_active": true
+  },
+  {
+    "code": "MATILDA20IRL",
+    "discount_type": "percentage",
+    "discount_percentage": 20,
+    "discount_amount": 100,
+    "bogo_buy": 1,
+    "bogo_get": 1,
+    "target_type": "global",
+    "target_products": [],
+    "is_active": true
+  }
+]

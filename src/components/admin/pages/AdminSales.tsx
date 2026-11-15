@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { Loader2, Megaphone, Check, AlertCircle } from 'lucide-react';
-import { getSupabase } from '../../../lib/supabaseClient';
-import { getAdminAuthHeaders } from '../../../lib/adminApi';
-import { broadcastSync } from '../../../lib/syncChannel';
+import { fetchStoreSettings, saveStoreSaleSettings } from '../../../lib/adminApi';
+import { subscribeToSync } from '../../../lib/syncChannel';
 import { AdminStatCard } from '../shared/AdminStatCard';
 import { AdminBadge } from '../shared/AdminBadge';
 
@@ -10,107 +9,64 @@ export const AdminSales: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saleActive, setSaleActive] = useState(false);
   const [saleText, setSaleText] = useState('END OF SEASON SALE: UP TO 50% OFF');
   const [saleDiscountPercent, setSaleDiscountPercent] = useState(0);
-  const [saleType, setSaleType] = useState('percentage');
+  const [saleType, setSaleType] = useState<'percentage' | 'fixed'>('percentage');
   const [saleDiscountAmount, setSaleDiscountAmount] = useState(0);
 
-  useEffect(() => {
-    const loadStoreSettings = async () => {
-      let settingsObj: Record<string, any> = {};
-
-      // 1. Supabase
-      try {
-        const client = getSupabase();
-        const { data: storeData } = await client.from('store_settings').select('*');
-        if (Array.isArray(storeData)) {
-          const found = storeData.find(s => s.id === 'sale' || s.id === 'current');
-          if (found) settingsObj = found;
-        }
-      } catch (e) {
-        console.warn("Supabase load sale settings notice:", e);
-      }
-
-      // 2. Express Backend API
-      if (Object.keys(settingsObj).length === 0) {
-        try {
-          const res = await fetch('/api/store/settings');
-          if (res.ok) {
-            settingsObj = await res.json();
-          }
-        } catch (e) {}
-      }
-
-      // 3. LocalStorage
-      if (Object.keys(settingsObj).length === 0) {
-        try {
-          const local = localStorage.getItem('matilda_store_settings');
-          if (local) settingsObj = JSON.parse(local);
-        } catch (e) {}
-      }
-
-      if (settingsObj.sale_active !== undefined) setSaleActive(settingsObj.sale_active === 'true' || settingsObj.sale_active === true);
-      if (settingsObj.sale_text) setSaleText(settingsObj.sale_text);
-      if (settingsObj.sale_discount_percent) setSaleDiscountPercent(Number(settingsObj.sale_discount_percent));
-      if (settingsObj.sale_type) setSaleType(settingsObj.sale_type);
-      if (settingsObj.sale_discount_amount) setSaleDiscountAmount(Number(settingsObj.sale_discount_amount));
-
+  const loadStoreSettings = useCallback(async () => {
+    try {
+      const settingsObj = await fetchStoreSettings();
+      setSaleActive(settingsObj.sale_active);
+      setSaleText(settingsObj.sale_text || 'END OF SEASON SALE: UP TO 50% OFF');
+      setSaleDiscountPercent(Number(settingsObj.sale_discount_percent) || 0);
+      setSaleType(settingsObj.sale_type === 'fixed' ? 'fixed' : 'percentage');
+      setSaleDiscountAmount(Number(settingsObj.sale_discount_amount) || 0);
+    } catch (e: any) {
+      console.warn("Load sale settings notice:", e);
+    } finally {
       setLoading(false);
-    };
-
-    loadStoreSettings();
+    }
   }, []);
+
+  useEffect(() => {
+    loadStoreSettings();
+    const unsubscribe = subscribeToSync((msg) => {
+      if (msg.type === 'SETTINGS_UPDATED') {
+        loadStoreSettings();
+      }
+    });
+    return () => unsubscribe();
+  }, [loadStoreSettings]);
 
   const handleSave = async () => {
     setSaving(true);
     setSaveSuccess(false);
-    const settings = {
-      sale_active: saleActive.toString(),
-      sale_text: saleText,
-      sale_discount_percent: saleDiscountPercent.toString(),
-      sale_type: saleType,
-      sale_discount_amount: saleDiscountAmount.toString()
-    };
+    setSaveError(null);
 
-    // 1. Supabase
     try {
-      const client = getSupabase();
-      await client.from('store_settings').upsert({
-        id: 'sale',
-        ...settings,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'id' });
-    } catch (e) {
-      console.warn("Supabase upsert settings notice:", e);
+      const saved = await saveStoreSaleSettings({
+        sale_active: saleActive,
+        sale_text: saleText,
+        sale_discount_percent: Number(saleDiscountPercent) || 0,
+        sale_type: saleType,
+        sale_discount_amount: Number(saleDiscountAmount) || 0
+      });
+      setSaleActive(saved.sale_active);
+      setSaleText(saved.sale_text);
+      setSaleDiscountPercent(saved.sale_discount_percent);
+      setSaleType(saved.sale_type);
+      setSaleDiscountAmount(saved.sale_discount_amount);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } catch (err: any) {
+      console.error("Failed to save store settings:", err);
+      setSaveError(err?.message || 'Failed to save store settings.');
+    } finally {
+      setSaving(false);
     }
-
-    // 2. Express Backend API
-    try {
-      for (const [key, value] of Object.entries(settings)) {
-        await fetch('/api/admin/settings', {
-          method: 'PUT',
-          headers: getAdminAuthHeaders(),
-          credentials: 'include',
-          body: JSON.stringify({ key, value })
-        });
-      }
-    } catch (e) {}
-
-    // 3. LocalStorage
-    try {
-      localStorage.setItem('matilda_store_settings', JSON.stringify(settings));
-    } catch (e) {}
-
-    // Broadcast update across all open tabs & window listeners
-    broadcastSync({ type: 'SETTINGS_UPDATED', timestamp: Date.now() });
-    try {
-      window.dispatchEvent(new CustomEvent('matilda-settings-updated'));
-    } catch (e) {}
-
-    setSaving(false);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
   };
 
   if (loading) {
@@ -243,6 +199,16 @@ export const AdminSales: React.FC = () => {
             )}
           </div>
         </div>
+
+        {saveError && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+            <button onClick={() => setSaveError(null)} className="text-[10px] font-micro uppercase underline">Dismiss</button>
+          </div>
+        )}
 
         {/* Save Bar */}
         <div className="pt-4 border-t border-gray-100 flex items-center justify-between gap-4">

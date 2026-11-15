@@ -222,11 +222,13 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const isRefreshingRef = useRef(false);
   const pendingRefreshRef = useRef(false);
+  const pendingForceFreshRef = useRef(false);
 
   // Sync load products and categories from backend API / Supabase
-  const refreshCatalogue = useCallback(async () => {
+  const refreshCatalogue = useCallback(async (forceFresh = false) => {
     if (isRefreshingRef.current) {
       pendingRefreshRef.current = true;
+      if (forceFresh) pendingForceFreshRef.current = true;
       return;
     }
     isRefreshingRef.current = true;
@@ -236,7 +238,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setIsLoading(true);
 
       // 1. Fetch Products from backend API / Supabase
-      const fetchedProds = await fetchPublicProducts();
+      const fetchedProds = await fetchPublicProducts(undefined, undefined, forceFresh);
       if (Array.isArray(fetchedProds) && fetchedProds.length > 0) {
         const activeProds = fetchedProds.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
         if (activeProds.length > 0) {
@@ -318,14 +320,16 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setIsLoading(false);
       isRefreshingRef.current = false;
       if (pendingRefreshRef.current) {
+        const shouldForce = pendingForceFreshRef.current;
         pendingRefreshRef.current = false;
-        setTimeout(() => refreshCatalogue(), 150);
+        pendingForceFreshRef.current = false;
+        setTimeout(() => refreshCatalogue(shouldForce), 150);
       }
     }
   }, []);
 
   useEffect(() => {
-    refreshCatalogue();
+    refreshCatalogue(false);
 
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
@@ -344,7 +348,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'CATALOGUE_UPDATED' || msg.type === 'CATEGORIES_UPDATED') {
-        refreshCatalogue();
+        refreshCatalogue(true);
       }
     });
 
@@ -499,29 +503,48 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const addProduct = async (newProductData: Omit<Product, 'id'> & { id?: string }) => {
     const id = newProductData.id || `matilda-${Date.now().toString(36)}`;
     const product: Product = { ...newProductData, id };
+    const prevProducts = products;
     setProducts((prev) => [product, ...prev]);
 
-    await saveAdminProduct(product, false);
+    try {
+      await saveAdminProduct(product, false);
+    } catch (err) {
+      setProducts(prevProducts);
+      throw err;
+    }
   };
 
   const updateProduct = async (updatedProduct: Product) => {
+    const prevProducts = products;
+    const prevSelected = selectedProduct;
     setProducts((prev) => prev.map((p) => (p.id === updatedProduct.id ? updatedProduct : p)));
     if (selectedProduct?.id === updatedProduct.id) {
       setSelectedProduct(updatedProduct);
     }
 
-    await saveAdminProduct(updatedProduct, true);
+    try {
+      await saveAdminProduct(updatedProduct, true);
+    } catch (err) {
+      setProducts(prevProducts);
+      setSelectedProduct(prevSelected);
+      throw err;
+    }
   };
 
   const removeProduct = async (productId: string) => {
     const matched = products.find(p => p.id === productId);
+    const prevProducts = products;
     setProducts((prev) => prev.filter((p) => p.id !== productId && (!matched?.slug || p.slug !== matched.slug)));
     if (selectedProduct?.id === productId) {
       setSelectedProduct(null);
     }
 
-    await deleteAdminProduct(productId, matched?.slug);
-    window.dispatchEvent(new Event('matilda-catalogue-updated'));
+    try {
+      await deleteAdminProduct(productId, matched?.slug);
+    } catch (err) {
+      setProducts(prevProducts);
+      throw err;
+    }
   };
 
   const resetProductsToDefault = () => {
