@@ -8,7 +8,8 @@ import { randomBytes } from "crypto";
 import fs from "fs";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 
-// Explicitly load .env file if present in root
+// Explicitly load .env file if present in root (and prefer explicit .env ADMIN_PASSWORD over legacy OS overrides)
+let dotenvAdminPassword = '';
 try {
   const envPath = path.join(process.cwd(), '.env');
   if (fs.existsSync(envPath)) {
@@ -20,8 +21,12 @@ try {
         let val = match[2] || '';
         if (val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
         if (val.startsWith("'") && val.endsWith("'")) val = val.slice(1, -1);
+        const trimmedVal = val.trim();
+        if (key === 'ADMIN_PASSWORD' && trimmedVal) {
+          dotenvAdminPassword = trimmedVal;
+        }
         if (key && !process.env[key]) {
-          process.env[key] = val.trim();
+          process.env[key] = trimmedVal;
         }
       }
     });
@@ -65,36 +70,55 @@ app.use((req, res, next) => {
 
 // Database Engine: Supabase Cloud Database + durable local disk and in-memory persistence
 
-const LEGACY_ADMIN_PASSWORDS = new Set(['MANGO11', 'datmat1']);
+const LEGACY_ADMIN_PASSWORDS = new Set([
+  'mango11',
+  'datmat1',
+  'your_admin_password',
+  'my_admin_password',
+  'changeme'
+]);
+
+function normalizeAdminSecret(val?: string | null): string {
+  if (!val) return '';
+  return val.trim().replace(/^["']|["']$/g, '');
+}
+
+function isUsableAdminSecret(val?: string | null): string {
+  const cleaned = normalizeAdminSecret(val);
+  if (!cleaned) return '';
+  if (LEGACY_ADMIN_PASSWORDS.has(cleaned.toLowerCase())) return '';
+  return cleaned;
+}
 
 // Dynamic Admin Password resolution
 function getAdminPassword(): string {
-  const envPass = process.env.ADMIN_PASSWORD || 
-                  process.env.VITE_ADMIN_PASSWORD || 
-                  process.env.ADMIN_PASS || 
-                  process.env.PASSWORD || 
-                  process.env.ADMIN_SECRET ||
-                  process.env.ADMIN_ACCESS_CODE || 
-                  process.env.ADMIN_CODE;
-  if (envPass && envPass.trim()) {
-    const cleaned = envPass.trim().replace(/^["']|["']$/g, '');
-    if (cleaned && !LEGACY_ADMIN_PASSWORDS.has(cleaned)) {
-      return cleaned;
+  // Prefer explicit non-legacy .env ADMIN_PASSWORD when container OS injects an old secret
+  const fromDotenv = isUsableAdminSecret(dotenvAdminPassword);
+  if (fromDotenv) {
+    return fromDotenv;
+  }
+
+  const candidates = [
+    process.env.ADMIN_PASSWORD,
+    process.env.VITE_ADMIN_PASSWORD,
+    process.env.ADMIN_PASS,
+    process.env.ADMIN_SECRET,
+    process.env.ADMIN_ACCESS_CODE,
+    process.env.ADMIN_CODE,
+  ];
+
+  for (const candidate of candidates) {
+    const usable = isUsableAdminSecret(candidate);
+    if (usable) {
+      return usable;
     }
   }
+
   return "DUHAADMIN";
 }
 
 function hasCustomAdminPassword(): boolean {
-  return !!(
-    process.env.ADMIN_PASSWORD || 
-    process.env.VITE_ADMIN_PASSWORD || 
-    process.env.ADMIN_PASS || 
-    process.env.PASSWORD || 
-    process.env.ADMIN_SECRET ||
-    process.env.ADMIN_ACCESS_CODE || 
-    process.env.ADMIN_CODE
-  );
+  return getAdminPassword() !== "DUHAADMIN";
 }
 
 const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || randomBytes(32).toString('hex');
@@ -1611,17 +1635,25 @@ app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/ad
     const currentPassword = getAdminPassword();
     const rawInput = (password || "").toString();
     const trimmedInput = rawInput.trim().replace(/^["']|["']$/g, '');
+    const normalizedInput = currentPassword === 'DUHAADMIN' ? trimmedInput.toUpperCase() : trimmedInput;
 
     const crypto = await import("crypto");
-    const hashA = crypto.createHash('sha256').update(trimmedInput).digest();
+    const hashA = crypto.createHash('sha256').update(normalizedInput).digest();
     const hashB = crypto.createHash('sha256').update(currentPassword).digest();
     const isValid = crypto.timingSafeEqual(hashA, hashB);
 
     if (isValid) {
       loginAttempts.delete(clientIp);
       const token = jwt.sign({ admin: true }, ADMIN_JWT_SECRET, { expiresIn: '7d' });
+      const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
       try {
-        res.cookie('admin_session', token, { httpOnly: true, path: '/', maxAge: 7 * 86400000, sameSite: 'lax' });
+        res.cookie('admin_session', token, {
+          httpOnly: true,
+          path: '/',
+          maxAge: 7 * 86400000,
+          sameSite: isHttps ? 'none' : 'lax',
+          secure: isHttps
+        });
       } catch (e) {}
       return res.json({ success: true, token });
     } else {
@@ -1636,7 +1668,8 @@ app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/ad
 });
 
 app.post(["/api/admin/auth/logout", "/api/admin/logout", "/admin/auth/logout", "/admin/logout"], (req, res) => {
-  res.clearCookie('admin_session', { path: '/', sameSite: 'none', secure: true });
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie('admin_session', { path: '/', sameSite: isHttps ? 'none' : 'lax', secure: isHttps });
   res.json({ success: true });
 });
 

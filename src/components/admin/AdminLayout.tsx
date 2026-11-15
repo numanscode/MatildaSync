@@ -76,10 +76,10 @@ export const AdminLayout: React.FC = () => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
 
-  if (authenticated === null && location.pathname !== '/admin/login') {
+  if (location.pathname !== '/admin/login' && authenticated !== true) {
     return (
-      <div className="min-h-screen bg-[#F4F4F5] flex items-center justify-center font-micro tracking-widest text-[#1A1A1A] uppercase text-xs">
-        authenticating session...
+      <div className="min-h-screen bg-[#F5EFE6] flex items-center justify-center font-micro tracking-widest text-[#1A1A1A] uppercase text-xs">
+        {authenticated === null ? 'authenticating session...' : 'redirecting to login...'}
       </div>
     );
   }

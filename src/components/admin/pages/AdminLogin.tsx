@@ -31,12 +31,18 @@ export const AdminLogin: React.FC = () => {
       const data = await res.json().catch(() => null);
 
       if (res.ok && data?.token) {
-        localStorage.setItem('admin_token', data.token);
-        navigate('/admin/orders');
+        try {
+          localStorage.setItem('admin_token', data.token);
+        } catch {}
+        navigate('/admin/orders', { replace: true });
         return;
       }
 
-      setError(data?.error || 'Invalid access code');
+      if (res.status === 401) {
+        setError(data?.error || 'Invalid access code');
+      } else {
+        setError(data?.error || `Unable to verify access code (HTTP ${res.status})`);
+      }
     } catch {
       setError('Unable to reach authentication server. Please try again.');
     } finally {
