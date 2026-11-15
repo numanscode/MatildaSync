@@ -1,49 +1,92 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useCollection } from '../context/CollectionContext';
-import { Truck } from 'lucide-react';
 
 export const Footer: React.FC = () => {
-  const { viewMode } = useCollection();
+  const { openBrand, openShop, setIsSayHelloOpen } = useCollection();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const handleHomeTop = () => {
+    if (location.pathname !== '/') {
+      navigate('/');
+    }
+    openBrand();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleStory = () => {
+    if (location.pathname !== '/') {
+      navigate('/');
+      setTimeout(() => {
+        openBrand();
+        setTimeout(() => document.getElementById('about-us')?.scrollIntoView({ behavior: 'smooth' }), 150);
+      }, 100);
+      return;
+    }
+    openBrand();
+    setTimeout(() => document.getElementById('about-us')?.scrollIntoView({ behavior: 'smooth' }), 150);
+  };
 
   return (
-    <footer className="relative z-10 w-full bg-transparent text-[var(--text-primary)] transition-colors duration-500 pt-10 sm:pt-16 pb-12">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-10">
-        {/* Top Section: Manifesto - Shown on brand story view */}
-        {viewMode === 'brand' && (
-          <div className="max-w-3xl mx-auto text-center pb-8 border-b border-[var(--border-main)]/20 space-y-3">
-            <span className="text-xs text-[var(--border-maroon)] lowercase tracking-wider block font-bold">
-              manifesto
+    <footer className="relative z-10 w-full bg-transparent text-[var(--text-primary)] pt-8 pb-8">
+      <div className="max-w-[1440px] mx-auto px-5 sm:px-10 lg:px-14">
+        <div className="pt-6 border-t border-[var(--border-main)]/35 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={handleHomeTop}
+              className="font-matilda text-2xl sm:text-[26px] font-normal lowercase tracking-tight text-[var(--border-maroon)] hover:opacity-80 transition-opacity cursor-pointer whitespace-nowrap shrink-0 leading-none"
+            >
+              matilda.
+            </button>
+            <span className="hidden sm:inline-block w-px h-4 bg-[var(--border-main)]/40" aria-hidden="true" />
+            <span className="text-xs text-[var(--text-muted)] lowercase">
+              © 2026 Duha Ajaz Pandith
             </span>
-            <p className="font-serif-italic italic text-xl sm:text-2xl text-[var(--text-dominant)] leading-snug font-normal lowercase">
-              "home should feel warm and real. we don't make anything we wouldn't keep in our own rooms."
-            </p>
           </div>
-        )}
 
-        {/* Watermark Title Footer */}
-        <div className="text-center pt-2">
-          <h2 className="font-matilda text-3xl sm:text-5xl font-normal lowercase tracking-normal text-[var(--border-maroon)] opacity-30 select-none">
-            matilda
-          </h2>
-          <div className="flex flex-col sm:flex-row justify-between items-center text-xs text-[var(--text-muted)] mt-4 gap-3 lowercase font-medium">
-            <span>© 2026 Duha Ajaz Pandith. all rights reserved</span>
-            <div className="flex items-center gap-3">
-              <Link 
-                to="/track" 
-                className="hover:text-[var(--border-maroon)] transition-colors inline-flex items-center gap-1 font-semibold text-[var(--text-dominant)]"
-              >
-                <Truck className="w-3.5 h-3.5 text-[var(--border-maroon)]" />
-                <span>track order</span>
-              </Link>
-              <span>•</span>
-              <span>the valley's finest accessory store</span>
-            </div>
-          </div>
+          <nav
+            aria-label="Footer navigation"
+            className="flex items-center gap-5 sm:gap-6 text-xs font-medium lowercase tracking-[0.06em] text-[var(--text-muted)]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (location.pathname !== '/') navigate('/');
+                openShop('women');
+              }}
+              className="hover:text-[var(--border-maroon)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              women
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (location.pathname !== '/') navigate('/');
+                openShop('men');
+              }}
+              className="hover:text-[var(--border-maroon)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              men
+            </button>
+            <button
+              type="button"
+              onClick={handleStory}
+              className="hover:text-[var(--border-maroon)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              story
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsSayHelloOpen(true)}
+              className="hover:text-[var(--border-maroon)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              contact
+            </button>
+          </nav>
         </div>
       </div>
     </footer>
   );
 };
-
-

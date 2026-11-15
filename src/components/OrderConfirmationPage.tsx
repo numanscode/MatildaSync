@@ -48,7 +48,7 @@ interface OrderDetails {
   total_amount: number;
   utr_number?: string;
   screenshot_url?: string;
-  status: 'pending' | 'paid' | 'shipped' | 'delivered' | 'rejected';
+  status: 'pending' | 'paid' | 'shipped' | 'delivered' | 'rejected' | 'cancelled';
   rejection_reason?: string;
   courier_name?: string;
   tracking_number?: string;
@@ -103,39 +103,52 @@ export const OrderConfirmationPage: React.FC = () => {
 
     const fetchOrderDetails = async () => {
       try {
-        // 1. Fetch from Supabase Cloud Database & Backend API
+        let foundLocally: any = null;
+        try {
+          const localStr = localStorage.getItem('matilda_local_orders');
+          if (localStr) {
+            const localArr = JSON.parse(localStr);
+            foundLocally = Array.isArray(localArr)
+              ? localArr.find(
+                  (o: any) =>
+                    o.order_number?.toUpperCase() === rawOrderNum.toUpperCase() ||
+                    o.id?.toUpperCase() === rawOrderNum.toUpperCase()
+                )
+              : null;
+          }
+        } catch (e) {
+          console.warn("LocalStorage lookup notice:", e);
+        }
+
+        // 1. Fetch authoritative live order state from Backend API / Cloud
         try {
           const orderData = await getOrderDetails(rawOrderNum);
           if (orderData && isMounted) {
-            setOrder(orderData);
+            const mergedOrder: OrderDetails = foundLocally
+              ? {
+                  ...foundLocally,
+                  ...orderData,
+                  // Keep unmasked address/phone/utr from shopper's own browser when available
+                  address: foundLocally.address || orderData.address,
+                  phone: foundLocally.phone || orderData.phone,
+                  utr_number: foundLocally.utr_number || orderData.utr_number,
+                }
+              : (orderData as OrderDetails);
+            setOrder(mergedOrder);
             setError(null);
             setLoading(false);
             return;
           }
         } catch (e) {
-          console.warn("Supabase order lookup notice:", e);
+          console.warn("Live order lookup notice:", e);
         }
 
-        // 2. Check local storage
-        try {
-          const localStr = localStorage.getItem('matilda_local_orders');
-          if (localStr) {
-            const localArr = JSON.parse(localStr);
-            const foundLocally = Array.isArray(localArr) 
-              ? localArr.find((o: any) => 
-                  o.order_number?.toUpperCase() === rawOrderNum.toUpperCase() ||
-                  o.id?.toUpperCase() === rawOrderNum.toUpperCase()
-                ) 
-              : null;
-            if (foundLocally && isMounted) {
-              setOrder(foundLocally);
-              setError(null);
-              setLoading(false);
-              return;
-            }
-          }
-        } catch (e) {
-          console.warn("LocalStorage lookup notice:", e);
+        // 2. Offline LocalStorage fallback
+        if (foundLocally && isMounted) {
+          setOrder(foundLocally);
+          setError(null);
+          setLoading(false);
+          return;
         }
 
         // 3. Check location.state
@@ -269,7 +282,8 @@ export const OrderConfirmationPage: React.FC = () => {
       case 'paid': return 2;
       case 'shipped': return 3;
       case 'delivered': return 4;
-      case 'rejected': return -1;
+      case 'rejected':
+      case 'cancelled': return -1;
       default: return 1;
     }
   };
@@ -459,7 +473,7 @@ export const OrderConfirmationPage: React.FC = () => {
 
         {/* LIVE PROGRESS STEPPER */}
         <div className="pt-4 sm:pt-5">
-          {order?.status === 'rejected' ? (
+          {order?.status === 'rejected' || order?.status === 'cancelled' ? (
             <div className="p-3.5 rounded-xl bg-[var(--border-maroon)]/10 border border-[var(--border-maroon)]/25 text-[var(--border-maroon)] text-xs lowercase flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--border-maroon)]" />
               <div className="space-y-1">
@@ -634,7 +648,7 @@ export const OrderConfirmationPage: React.FC = () => {
             </div>
 
             {/* ONLY Item Price, Delivery, and Total */}
-            <div className="pt-3 border-t border-[var(--border-main)]/20 space-y-2 text-xs lowercase font-sans">
+            <div className="pt-3 border-t border-[var(--border-main)]/20 space-y-2 text-xs lowercase font-sans tabular-nums">
               <div className="flex justify-between text-[var(--text-muted)] font-sans">
                 <span className="font-sans">item price</span>
                 <span className="font-semibold text-[var(--text-dominant)] font-sans">
@@ -675,7 +689,7 @@ export const OrderConfirmationPage: React.FC = () => {
               need help with this order?
             </div>
             <a
-              href={`https://wa.me/919999999999?text=${encodeURIComponent(`Hi Matilda Studio, I have a question about order ${order?.order_number}`)}`}
+              href={`https://wa.me/917051227533?text=${encodeURIComponent(`Hi Matilda Studio, I have a question about order ${order?.order_number}`)}`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--border-maroon)] text-white text-xs font-bold lowercase hover:bg-[var(--text-dominant)] transition-colors"

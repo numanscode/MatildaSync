@@ -6,22 +6,21 @@ import { GradientShader } from './GradientShader';
 export const GlobalBackground: React.FC = () => {
   const { viewMode } = useCollection();
   const { scrollY } = useScroll();
-  
-  // Smooth, gradual scroll fade into content without any abrupt cutoffs
-  const homeOpacity = useTransform(scrollY, [150, 950], [1, 0.65]);
+
+  // Gradual opacity settle on scroll into content sections
+  const homeOpacity = useTransform(scrollY, [120, 900], [1, 0.78]);
 
   return (
-    <motion.div 
-      style={{ opacity: viewMode === 'brand' ? homeOpacity : 0.92 }}
+    <motion.div
+      style={{ opacity: viewMode === 'brand' ? homeOpacity : 0.9 }}
       className="fixed inset-0 pointer-events-none overflow-hidden select-none z-0 bg-[var(--bg-primary)] transition-colors duration-700"
     >
-      {/* High-Performance WebGL Gradient Shader */}
+      {/* Blurred Slow-Moving Procedural Silk Aura */}
       <GradientShader />
 
-      {/* Subtle Ambient Tints and Delicate Film Grain */}
-      <div className="absolute inset-0 bg-[var(--bg-primary)]/10 pointer-events-none" />
-      <div className="absolute inset-0 film-grain opacity-12 pointer-events-none" />
+      {/* Soft Diffusion Veil & Film Grain for Crisp Text Contrast */}
+      <div className="absolute inset-0 bg-[var(--bg-primary)]/20 pointer-events-none" />
+      <div className="absolute inset-0 film-grain opacity-10 pointer-events-none" />
     </motion.div>
   );
 };
-

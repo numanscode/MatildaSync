@@ -245,7 +245,7 @@ export const CheckoutPage: React.FC = () => {
 
   }
   
-  const finalTotal = Math.max(0, itemsSubtotal - discountAmount + deliveryFee);
+  const finalTotal = Math.max(0, Math.round(itemsSubtotal - discountAmount + deliveryFee));
 
   const MAX_UPI_AMOUNT = 2000;
   const MAX_COD_AMOUNT = 400;
@@ -273,6 +273,20 @@ export const CheckoutPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    const cleanName = formData.name.trim();
+    const cleanPhoneDigits = formData.phone.replace(/\D/g, '');
+    const cleanUtr = formData.utr.replace(/[\s-]+/g, '').trim();
+
+    if (cleanName.length < 2) {
+      setError('please enter your full name.');
+      return;
+    }
+
+    if (cleanPhoneDigits.length < 10) {
+      setError('please enter a valid 10-digit whatsapp / phone number.');
+      return;
+    }
+
     if (!isPincodeValid) {
       setError('please enter a valid 6-digit pincode to calculate shipping.');
       return;
@@ -284,11 +298,11 @@ export const CheckoutPage: React.FC = () => {
     }
 
     if (!isCOD && finalTotal > MAX_UPI_AMOUNT) {
-      setError(`maximum order amount is ₹${MAX_UPI_AMOUNT.toLocaleString('en-IN')} at once. please reduce items in your bag or place separate orders.`);
+      setError(`maximum UPI order amount is ₹${MAX_UPI_AMOUNT.toLocaleString('en-IN')} at once. please reduce items in your bag or place separate orders.`);
       return;
     }
 
-    if (!isCOD && !/^[0-9]{12}$/.test(formData.utr)) {
+    if (!isCOD && !/^[0-9]{12}$/.test(cleanUtr)) {
       setError('utr must be exactly 12 digits.');
       return;
     }
@@ -303,37 +317,25 @@ export const CheckoutPage: React.FC = () => {
       if (!isCOD && file) {
         try {
           screenshotStorageUrl = await uploadFileToStorage(file, 'proofs');
-        } catch (e) {
-          console.warn("Screenshot storage upload notice:", e);
+        } catch (uploadNotice) {
+          console.warn("Screenshot storage upload notice:", uploadNotice);
         }
       }
 
       let finalOrderNumber = `MT-${Math.floor(1000 + Math.random() * 9000)}`;
-      const finalUtr = isCOD ? 'COD - Cash on Delivery' : formData.utr;
+      const finalUtr = isCOD ? 'COD - Cash on Delivery' : cleanUtr;
+      let authoritativeTotal = finalTotal;
 
-      const jsonPayload = {
-        name: formData.name,
-        phone: formData.phone,
-        address: fullAddress,
-        pincode: formData.pincode,
-        payment_method: paymentMethod,
-        utr: isCOD ? 'COD' : formData.utr,
-        total: finalTotal,
-        promo_code: appliedPromo ? appliedPromo.code : undefined,
-        discount_amount: appliedPromo ? discountAmount : undefined,
-        items: cart,
-        screenshot: screenshotStorageUrl
-      };
-
-      // Multi-Engine Unified Checkout Submit (Backend API -> Supabase Database -> Local Durable Store)
+      // Multi-Engine Unified Checkout Submit (Authoritative Backend API -> Offline Fallback)
       const orderRecord = {
         order_number: finalOrderNumber,
-        customer_name: formData.name,
-        phone: formData.phone,
-        address: `${fullAddress}, Pincode: ${formData.pincode}`,
+        customer_name: cleanName,
+        phone: formData.phone.trim(),
+        address: `${fullAddress}, Pincode: ${cleanPincode}`,
+        pincode: cleanPincode,
         items: {
           list: cart,
-          promo: appliedPromo ? { code: appliedPromo.code, discount: discountAmount } : null,
+          promo: appliedPromo ? { code: appliedPromo.code, discount: Math.round(discountAmount) } : null,
           payment_method: paymentMethod
         },
         total_amount: finalTotal,
@@ -344,30 +346,28 @@ export const CheckoutPage: React.FC = () => {
         created_at: new Date().toISOString()
       };
 
-      try {
-        const subRes = await submitOrder(orderRecord, file);
-        if (subRes && subRes.orderNumber) {
-          finalOrderNumber = subRes.orderNumber;
-          orderRecord.order_number = finalOrderNumber;
-        }
-      } catch (submitErr) {
-        console.warn('submitOrder exception (order preserved locally):', submitErr);
+      const subRes = await submitOrder(orderRecord, file);
+      if (subRes && subRes.orderNumber) {
+        finalOrderNumber = subRes.orderNumber;
+      }
+      if (subRes && typeof subRes.totalAmount === 'number') {
+        authoritativeTotal = subRes.totalAmount;
       }
       
       clearCart();
       navigate(`/order-confirmation/${finalOrderNumber}`, {
         state: {
           orderNumber: finalOrderNumber,
-          customerName: formData.name,
-          phone: formData.phone,
+          customerName: cleanName,
+          phone: formData.phone.trim(),
           address: fullAddress,
-          pincode: formData.pincode,
+          pincode: cleanPincode,
           paymentMethod,
-          utr: formData.utr,
-          total: finalTotal,
+          utr: cleanUtr,
+          total: authoritativeTotal,
           items: [...cart],
           promo: appliedPromo,
-          discountAmount,
+          discountAmount: Math.round(discountAmount),
           deliveryFee,
           justPlaced: true
         }
@@ -590,11 +590,11 @@ export const CheckoutPage: React.FC = () => {
 
             {/* Total Summary Box */}
             <div className="mb-6 w-full space-y-2 bg-[var(--bg-primary)]/70 p-4 rounded-2xl border border-[var(--border-main)]/15 text-xs">
-              <div className="flex justify-between items-center text-[var(--text-muted)] lowercase gap-3">
+              <div className="flex justify-between items-center text-[var(--text-muted)] lowercase gap-3 tabular-nums">
                 <span className="shrink-0">items subtotal</span>
                 <span className="font-semibold text-[var(--text-dominant)] shrink-0">₹{itemsSubtotal.toLocaleString('en-IN')}</span>
               </div>
-              <div className="flex justify-between items-center text-[var(--text-muted)] lowercase gap-3">
+              <div className="flex justify-between items-center text-[var(--text-muted)] lowercase gap-3 tabular-nums">
                 <span className="shrink-0">shipping</span>
                 {isPincodeValid && shippingCalc ? (
                   <span className="font-semibold text-[var(--text-dominant)] shrink-0">₹{deliveryFee}</span>
@@ -605,12 +605,12 @@ export const CheckoutPage: React.FC = () => {
                 )}
               </div>
               {discountAmount > 0 && (
-                <div className="flex justify-between items-center text-[var(--border-maroon)] font-semibold lowercase gap-3">
+                <div className="flex justify-between items-center text-[var(--border-maroon)] font-semibold lowercase gap-3 tabular-nums">
                   <span className="shrink-0">{activeDiscountLabel}</span>
-                  <span className="shrink-0">-₹{discountAmount.toLocaleString('en-IN')}</span>
+                  <span className="shrink-0">-₹{Math.round(discountAmount).toLocaleString('en-IN')}</span>
                 </div>
               )}
-              <div className="flex justify-between items-baseline pt-2 border-t border-[var(--border-main)]/15 text-sm font-bold lowercase text-[var(--text-dominant)] gap-3">
+              <div className="flex justify-between items-baseline pt-2 border-t border-[var(--border-main)]/15 text-sm font-bold lowercase text-[var(--text-dominant)] gap-3 tabular-nums">
                 <span className="shrink-0">total payable</span>
                 <div className="text-right">
                   <span className="text-xl sm:text-2xl font-display font-extrabold text-[var(--border-maroon)]">
@@ -654,8 +654,9 @@ export const CheckoutPage: React.FC = () => {
               <div className="flex flex-col xl:flex-row items-center xl:items-start gap-6">
                 <div className="bg-[var(--card-bg)] p-3 rounded-3xl border border-[var(--border-main)]/20 shadow-xs shrink-0">
                   <img 
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(`upi://pay?pa=${upiConfig.upi_id}&pn=${encodeURIComponent(upiConfig.payee_name)}&am=${finalTotal}&cu=INR`)}`} 
-                    alt="UPI QR Code" 
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(`upi://pay?pa=${upiConfig.upi_id}&pn=${encodeURIComponent(upiConfig.payee_name)}&am=${Math.round(finalTotal)}&cu=INR`)}`} 
+                    alt="UPI QR Code"
+                    referrerPolicy="no-referrer"
                     className="w-[120px] h-[120px] rounded-xl" 
                   />
                 </div>
@@ -669,10 +670,10 @@ export const CheckoutPage: React.FC = () => {
                   
                   {/* Mobile Deep Link Button */}
                   <a 
-                    href={`upi://pay?pa=${upiConfig.upi_id}&pn=${encodeURIComponent(upiConfig.payee_name)}&am=${finalTotal}&cu=INR`}
-                    className="md:hidden w-full bg-[var(--border-maroon)] text-white py-3.5 rounded-2xl flex items-center justify-center font-display font-bold lowercase tracking-wide shadow-md hover:opacity-90 transition-opacity text-xs"
+                    href={`upi://pay?pa=${upiConfig.upi_id}&pn=${encodeURIComponent(upiConfig.payee_name)}&am=${Math.round(finalTotal)}&cu=INR`}
+                    className="md:hidden w-full bg-[var(--border-maroon)] text-white py-3.5 rounded-2xl flex items-center justify-center font-display font-bold lowercase tracking-wide shadow-md hover:opacity-90 transition-opacity text-xs tabular-nums"
                   >
-                    Pay Now with UPI App (₹{finalTotal})
+                    Pay Now with UPI App (₹{finalTotal.toLocaleString('en-IN')})
                   </a>
                 </div>
               </div>
@@ -737,7 +738,7 @@ export const CheckoutPage: React.FC = () => {
 
             {!isCOD && finalTotal > MAX_UPI_AMOUNT && (
               <div className="text-[var(--border-maroon)] bg-[var(--card-bg)] font-display font-medium text-xs lowercase p-4 rounded-2xl border border-[var(--border-maroon)]/25 mb-4 text-center">
-                the maximum order amount is ₹{MAX_UPI_AMOUNT.toLocaleString('en-IN')} at once. please reduce items in your bag or place separate orders.
+                maximum UPI order amount is ₹{MAX_UPI_AMOUNT.toLocaleString('en-IN')} at once. please reduce items in your bag or place separate orders.
               </div>
             )}
 
@@ -753,7 +754,7 @@ export const CheckoutPage: React.FC = () => {
                 ? 'processing...' 
                 : isCOD 
                   ? (isCodEligible ? 'place order (cash on delivery)' : `exceeds ₹${MAX_COD_AMOUNT} COD limit`) 
-                  : (finalTotal > MAX_UPI_AMOUNT ? `exceeds ₹${MAX_UPI_AMOUNT} limit` : 'complete order (UPI)')
+                  : (finalTotal > MAX_UPI_AMOUNT ? `exceeds ₹${MAX_UPI_AMOUNT.toLocaleString('en-IN')} UPI limit` : 'complete order (UPI)')
               }
             </button>
           </div>

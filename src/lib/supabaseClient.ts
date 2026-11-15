@@ -15,16 +15,21 @@ function getEnv(key: string): string {
   return '';
 }
 
-export const SUPABASE_URL = 
-  getEnv('VITE_SUPABASE_URL') || 
-  getEnv('SUPABASE_URL') || 
-  'https://utcumpugoogwsgafotlh.supabase.co';
+const DEAD_HOST = 'wagfmihahpdgoqgghpzf.supabase.co';
+const LIVE_SUPABASE_URL = 'https://utcumpugoogwsgafotlh.supabase.co';
+const LIVE_SUPABASE_KEY = 'sb_publishable_EzZ6EuXR-9_ZPf9G38Ou3Q_zGyUpOom';
 
-export const SUPABASE_ANON_KEY = 
-  getEnv('VITE_SUPABASE_ANON_KEY') || 
-  getEnv('SUPABASE_ANON_KEY') || 
-  getEnv('SUPABASE_SERVICE_ROLE_KEY') || 
-  'sb_publishable_EzZ6EuXR-9_ZPf9G38Ou3Q_zGyUpOom';
+const rawEnvUrl = getEnv('VITE_SUPABASE_URL') || getEnv('SUPABASE_URL');
+const isDeadHost = !rawEnvUrl || rawEnvUrl.includes(DEAD_HOST);
+
+export const SUPABASE_URL = isDeadHost ? LIVE_SUPABASE_URL : rawEnvUrl;
+
+const rawEnvKey =
+  getEnv('VITE_SUPABASE_ANON_KEY') ||
+  getEnv('SUPABASE_ANON_KEY') ||
+  getEnv('SUPABASE_SERVICE_ROLE_KEY');
+
+export const SUPABASE_ANON_KEY = (isDeadHost || !rawEnvKey) ? LIVE_SUPABASE_KEY : rawEnvKey;
 
 console.log("[Supabase Client] Initializing with project URL:", SUPABASE_URL);
 
@@ -117,6 +122,12 @@ export function supabaseRowToProduct(row: any) {
     ? Number(row.stock_count)
     : totalVariantStock;
 
+  const cleanUrl = (url: any) =>
+    typeof url === 'string' && !url.includes('wagfmihahpdgoqgghpzf.supabase.co') ? url : '';
+
+  const rawGallery = addObj.galleryImages || (addArr.length > 1 ? addArr.slice(1) : addArr) || (Array.isArray(row.galleryImages) ? row.galleryImages : []);
+  const safeGallery = Array.isArray(rawGallery) ? rawGallery.filter((u: any) => typeof u === 'string' && u && !u.includes('wagfmihahpdgoqgghpzf.supabase.co')) : [];
+
   return {
     id: row.id,
     slug: row.slug || row.id,
@@ -128,9 +139,9 @@ export function supabaseRowToProduct(row: any) {
     stock_count,
     description: row.description || '',
     details: Array.isArray(row.tags) ? row.tags : (Array.isArray(row.details) ? row.details : []),
-    mainImage: row.image_url || row.mainImage || row.image || '',
-    lifestyleImage: addObj.lifestyleImage || (addArr.length > 0 ? addArr[0] : '') || row.image_url || row.mainImage || '',
-    galleryImages: addObj.galleryImages || (addArr.length > 1 ? addArr.slice(1) : addArr) || (Array.isArray(row.galleryImages) ? row.galleryImages : []),
+    mainImage: cleanUrl(row.image_url || row.mainImage || row.image),
+    lifestyleImage: cleanUrl(addObj.lifestyleImage || (addArr.length > 0 ? addArr[0] : '') || row.image_url || row.mainImage),
+    galleryImages: safeGallery,
     imageFit: addObj.imageFit || row.imageFit || 'cover',
     hasVictorianFrame: addObj.hasVictorianFrame ?? !!row.hasVictorianFrame,
     material: addObj.material || row.material || '',
@@ -150,6 +161,7 @@ export interface OrderRecord {
   customer_name: string;
   phone: string;
   address: string;
+  pincode?: string;
   items: any;
   total_amount: number;
   utr_number: string;
@@ -164,15 +176,25 @@ export interface OrderRecord {
   synced?: boolean;
 }
 
-// 1. Submit Order with Multi-Tier Fallback (API -> Direct Supabase -> Local Cache)
-export async function submitOrder(orderData: Partial<OrderRecord>, file?: File | null): Promise<{ success: boolean; orderNumber: string; source: string }> {
+// 1. Submit Order (Authoritative Backend API -> Network-only Offline Fallback)
+export async function submitOrder(
+  orderData: Partial<OrderRecord>,
+  file?: File | null
+): Promise<{ success: boolean; orderNumber: string; totalAmount?: number; source: string }> {
   const orderNumber = orderData.order_number || `MT-${Math.floor(1000 + Math.random() * 9000)}`;
-  
+
   const rawUtr = String(orderData.utr_number || '').trim();
-  const isCodOrder = 
-    rawUtr.toUpperCase().includes('COD') || 
+  const isCodOrder =
+    rawUtr.toUpperCase().includes('COD') ||
     rawUtr.toLowerCase().includes('cash on delivery') ||
     (typeof orderData.items === 'object' && (orderData.items as any)?.payment_method === 'cod');
+
+  const extractedPinMatch = String(orderData.address || '').match(/\b(\d{6})\b/);
+  const cleanPincode = String(orderData.pincode || (extractedPinMatch ? extractedPinMatch[1] : '')).replace(/\D/g, '').slice(0, 6);
+  const promoCode =
+    typeof orderData.items === 'object' && !Array.isArray(orderData.items)
+      ? (orderData.items as any)?.promo?.code || ''
+      : '';
 
   const fullOrder: OrderRecord = {
     id: orderData.id || `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -180,6 +202,7 @@ export async function submitOrder(orderData: Partial<OrderRecord>, file?: File |
     customer_name: orderData.customer_name || 'Valued Customer',
     phone: orderData.phone || '',
     address: orderData.address || '',
+    pincode: cleanPincode,
     items: orderData.items || [],
     total_amount: Number(orderData.total_amount) || 0,
     utr_number: orderData.utr_number || (isCodOrder ? 'COD - Cash on Delivery' : 'COD'),
@@ -190,15 +213,14 @@ export async function submitOrder(orderData: Partial<OrderRecord>, file?: File |
     synced: false
   };
 
-  // Always cache immediately in LocalStorage
-  saveOrderToLocalStorage(fullOrder);
-
-  // Attempt 1: Call Backend API (/api/checkout)
+  // Attempt 1: Call Authoritative Backend API (/api/checkout)
   try {
     const formData = new FormData();
     formData.append('name', fullOrder.customer_name);
     formData.append('phone', fullOrder.phone);
     formData.append('address', fullOrder.address);
+    if (cleanPincode) formData.append('pincode', cleanPincode);
+    if (promoCode) formData.append('promo_code', String(promoCode));
     formData.append('total', String(fullOrder.total_amount));
     formData.append('utr', fullOrder.utr_number);
     formData.append('payment_method', isCodOrder ? 'cod' : 'upi');
@@ -218,22 +240,29 @@ export async function submitOrder(orderData: Partial<OrderRecord>, file?: File |
     if (res.ok) {
       const data = await res.json();
       const returnedNumber = data.orderNumber || orderNumber;
-      markOrderSyncedInLocalStorage(returnedNumber);
-      return { success: true, orderNumber: returnedNumber, source: 'backend-api' };
-    } else {
-      const errJson = await res.json().catch(() => null);
-      if (errJson && errJson.error) {
-        throw new Error(errJson.error);
-      }
+      const authoritativeAmount = typeof data.totalAmount === 'number' ? data.totalAmount : fullOrder.total_amount;
+      saveOrderToLocalStorage({
+        ...fullOrder,
+        order_number: returnedNumber,
+        total_amount: authoritativeAmount,
+        synced: true
+      });
+      return { success: true, orderNumber: returnedNumber, totalAmount: authoritativeAmount, source: 'backend-api' };
     }
+
+    // Any HTTP 4xx/5xx from backend (stock out, invalid phone/UTR, amount limit) must abort cleanly
+    const errJson = await res.json().catch(() => null);
+    const serverErr: any = new Error(errJson?.error || `Unable to complete checkout (HTTP ${res.status}).`);
+    serverErr.isServerRejection = true;
+    throw serverErr;
   } catch (apiErr: any) {
-    if (apiErr && apiErr.message && !apiErr.message.includes('fetch') && !apiErr.message.includes('network') && !apiErr.message.includes('Failed to fetch')) {
+    if (apiErr?.isServerRejection) {
       throw apiErr;
     }
-    console.warn("Backend API checkout notice (attempting direct Supabase fallback):", apiErr);
+    console.warn("Backend API checkout network notice (attempting direct Supabase fallback):", apiErr);
   }
 
-  // Attempt 2: Direct Supabase Database insert
+  // Attempt 2: Network-offline fallback -> Direct Supabase Database insert
   try {
     const client = getSupabase();
     let uploadedScreenshotUrl = fullOrder.screenshot_url;
@@ -282,17 +311,17 @@ export async function submitOrder(orderData: Partial<OrderRecord>, file?: File |
       .upsert(supabasePayload, { onConflict: 'order_number' });
 
     if (!insertErr) {
-      markOrderSyncedInLocalStorage(orderNumber);
-      return { success: true, orderNumber, source: 'supabase-direct' };
-    } else {
-      console.warn("Supabase direct insert notice:", insertErr.message);
+      saveOrderToLocalStorage({ ...fullOrder, synced: true });
+      return { success: true, orderNumber, totalAmount: fullOrder.total_amount, source: 'supabase-direct' };
     }
+    console.warn("Supabase direct insert notice:", insertErr.message);
   } catch (sbErr) {
     console.warn("Supabase direct order insert exception:", sbErr);
   }
 
-  // Fallback: Local storage is saved and will be auto-synced
-  return { success: true, orderNumber, source: 'local-backup' };
+  // Only reach local-backup when both server and direct Supabase were unreachable due to network
+  saveOrderToLocalStorage(fullOrder);
+  return { success: true, orderNumber, totalAmount: fullOrder.total_amount, source: 'local-backup' };
 }
 
 // 2. Local Storage Handlers
@@ -391,16 +420,19 @@ export async function getOrderDetails(orderNumber: string): Promise<OrderRecord 
 
   // 2. Try Supabase direct query
   try {
-    const client = getSupabase();
-    const { data, error } = await client
-      .from('orders')
-      .select('*')
-      .or(`order_number.eq.${orderNumber},id.eq.${orderNumber}`)
-      .limit(1)
-      .maybeSingle();
+    const safeOrderNum = String(orderNumber).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (safeOrderNum) {
+      const client = getSupabase();
+      const { data, error } = await client
+        .from('orders')
+        .select('*')
+        .or(`order_number.eq.${safeOrderNum},id.eq.${safeOrderNum}`)
+        .limit(1)
+        .maybeSingle();
 
-    if (!error && data) {
-      return data as OrderRecord;
+      if (!error && data) {
+        return data as OrderRecord;
+      }
     }
   } catch (e) {}
 

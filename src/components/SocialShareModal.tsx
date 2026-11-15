@@ -13,9 +13,9 @@ interface SocialShareModalProps {
 export const SocialShareModal: React.FC<SocialShareModalProps> = ({
   isOpen,
   onClose,
-  title = "matilda. — The Valley's Finest Accessory Store",
+  title = "matilda.",
   url = typeof window !== 'undefined' ? window.location.href : 'https://matilda-store.vercel.app/',
-  description = "Solid 925 sterling silver jewelry & accessories forged in the valley to rest cold on skin."
+  description = "Heirloom jewelry crafted for everyday wear."
 }) => {
   const [copied, setCopied] = useState(false);
 

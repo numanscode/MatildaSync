@@ -92,8 +92,9 @@ export const OrderTrackerOverlay: React.FC = () => {
               )
             )}
             {statusData.status === 'paid' && <p className="text-[var(--border-maroon)] font-semibold">order confirmed! your piece is being packed at the studio.</p>}
-            {statusData.status === 'rejected' && <p className="text-[var(--border-maroon)] font-medium">we couldn't process this order: {statusData.rejection_reason}. please message us.</p>}
-            {statusData.status === 'shipped' && <p className="text-[var(--border-maroon)] font-semibold">your piece has been shipped! tracking: {statusData.tracking_info}</p>}
+            {(statusData.status === 'rejected' || statusData.status === 'cancelled') && <p className="text-[var(--border-maroon)] font-medium">we couldn't process this order{statusData.rejection_reason ? `: ${statusData.rejection_reason}` : ''}. please message us.</p>}
+            {statusData.status === 'shipped' && <p className="text-[var(--border-maroon)] font-semibold">your piece has been shipped! {statusData.tracking_info ? `tracking: ${statusData.tracking_info}` : ''}</p>}
+            {statusData.status === 'delivered' && <p className="text-[var(--border-maroon)] font-semibold">your order has been delivered. thank you for choosing matilda.</p>}
           </div>
         ) : (
           <p className="text-sm font-micro lowercase text-[var(--border-maroon)]">order not found.</p>

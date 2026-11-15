@@ -136,9 +136,11 @@ export const AdminAnalytics: React.FC = () => {
   // Compute analytics
   const metrics = useMemo(() => {
     const totalOrders = orders.length;
-    const paidOrders = orders.filter(o => o.status === 'paid' || o.status === 'shipped');
-    const pendingOrders = orders.filter(o => o.status === 'pending');
-    const rejectedOrders = orders.filter(o => o.status === 'rejected');
+    const paidOrders = orders.filter((o) =>
+      ['paid', 'shipped', 'delivered'].includes(String(o.status || '').toLowerCase())
+    );
+    const pendingOrders = orders.filter((o) => String(o.status || '').toLowerCase() === 'pending');
+    const rejectedOrders = orders.filter((o) => String(o.status || '').toLowerCase() === 'rejected');
 
     const totalRevenue = paidOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
     const averageOrderValue = paidOrders.length > 0 ? Math.round(totalRevenue / paidOrders.length) : 0;

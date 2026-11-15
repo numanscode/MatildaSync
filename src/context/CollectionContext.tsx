@@ -53,10 +53,24 @@ interface CollectionContextType {
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
 
-  // Modals
+  // Modals & Drawers
   selectedProduct: Product | null;
   openProductModal: (product: Product) => void;
   closeProductModal: () => void;
+
+  // Wishlist (persistent)
+  wishlistIds: string[];
+  wishlistProducts: Product[];
+  wishlistCount: number;
+  toggleWishlist: (productId: string) => void;
+  isWishlisted: (productId: string) => boolean;
+  isWishlistOpen: boolean;
+  setIsWishlistOpen: (open: boolean) => void;
+
+  // Lookbook Styling Notes Drawer
+  lookbookProduct: Product | null;
+  openLookbook: (product: Product) => void;
+  closeLookbook: () => void;
   
   isSayHelloOpen: boolean;
   setIsSayHelloOpen: (open: boolean) => void;
@@ -127,9 +141,30 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   });
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('matilda_cart');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('matilda_wishlist');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.filter((id) => typeof id === 'string');
+      }
+    } catch {}
+    return [];
+  });
+  const [isWishlistOpen, setIsWishlistOpen] = useState<boolean>(false);
+  const [lookbookProduct, setLookbookProduct] = useState<Product | null>(null);
   const [isSayHelloOpen, setIsSayHelloOpen] = useState<boolean>(false);
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
   const [isCheckoutHandoff, setIsCheckoutHandoff] = useState<boolean>(false);
@@ -162,7 +197,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const saved = localStorage.getItem('matilda_products');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const hasDeadHost = parsed.some((p: any) =>
+            String(p?.mainImage || '').includes('wagfmihahpdgoqgghpzf.supabase.co')
+          );
+          if (!hasDeadHost) {
+            return parsed;
+          }
+          localStorage.removeItem('matilda_products');
+        }
       }
     } catch {}
     return DEFAULT_CATALOG;
@@ -215,6 +258,8 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               collection: p.collection || (p.category === 'men' ? 'men' : 'women'),
               category: p.category || 'general',
               price: Number(p.price || 0),
+              original_price: p.original_price ? Number(p.original_price) : undefined,
+              tagline: p.tagline || undefined,
               stock_count,
               description: p.description || '',
               details: Array.isArray(p.details) ? p.details : [],
@@ -225,7 +270,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               isFeatured: !!p.isFeatured,
               hasVictorianFrame: !!p.hasVictorianFrame,
               variants,
-              material: p.material || ''
+              material: p.material || '',
+              created_at: p.created_at,
+              updated_at: p.updated_at
             };
           });
 
@@ -312,6 +359,18 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       localStorage.setItem('matilda_categories', JSON.stringify(categories));
     } catch (err) {}
   }, [categories]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('matilda_cart', JSON.stringify(cart));
+    } catch (err) {}
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('matilda_wishlist', JSON.stringify(wishlistIds));
+    } catch (err) {}
+  }, [wishlistIds]);
 
   const addCategory = async (newCat: CategoryOption) => {
     const slug = (newCat.slug || newCat.name).toLowerCase().trim().replace(/\s+/g, '-');
@@ -436,7 +495,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsLoading(false);
-    }, 900);
+    }, 250);
     return () => clearTimeout(timer);
   }, []);
 
@@ -503,9 +562,53 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     window.history.pushState({}, '', url.toString());
   };
 
-  // Cart operations
+  // Wishlist operations
+  const toggleWishlist = useCallback((productId: string) => {
+    if (!productId) return;
+    setWishlistIds((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [productId, ...prev]
+    );
+  }, []);
+
+  const isWishlisted = useCallback(
+    (productId: string) => wishlistIds.includes(productId),
+    [wishlistIds]
+  );
+
+  const wishlistProducts = useMemo(
+    () =>
+      wishlistIds
+        .map((id) => products.find((p) => p.id === id || p.slug === id))
+        .filter(Boolean) as Product[],
+    [wishlistIds, products]
+  );
+
+  const wishlistCount = wishlistProducts.length;
+
+  const openLookbook = useCallback((product: Product) => {
+    setLookbookProduct(product);
+  }, []);
+
+  const closeLookbook = useCallback(() => {
+    setLookbookProduct(null);
+  }, []);
+
+  // Cart operations with live variant stock clamping
+  const getVariantMaxStock = (product: Product, variant: ProductVariant): number => {
+    const liveProduct = products.find((p) => p.id === product.id);
+    const liveVariant = liveProduct?.variants?.find((v) => v.id === variant.id) || variant;
+    if (typeof liveVariant.stock === 'number') {
+      return Math.max(0, liveVariant.stock);
+    }
+    if (liveVariant.inStock === false) return 0;
+    return typeof liveProduct?.stock_count === 'number' ? Math.max(0, liveProduct.stock_count) : 25;
+  };
+
   const addToCart = (product: Product, variant: ProductVariant) => {
     if (!product || !variant) return;
+    const maxStock = getVariantMaxStock(product, variant);
+    if (maxStock <= 0) return;
+
     setCart((prevCart) => {
       const existingIndex = prevCart.findIndex(
         (item) => item.product.id === product.id && item.selectedVariant.id === variant.id
@@ -513,7 +616,10 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (existingIndex > -1) {
         const updated = [...prevCart];
         const newQty = updated[existingIndex].quantity + 1;
-        updated[existingIndex].quantity = Math.min(2000, newQty);
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          quantity: Math.min(maxStock, newQty)
+        };
         return updated;
       }
       return [...prevCart, { product, selectedVariant: variant, quantity: 1 }];
@@ -530,8 +636,10 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       prev
         .map((item) => {
           if (item.product.id === productId && item.selectedVariant.id === variantId) {
+            const maxStock = getVariantMaxStock(item.product, item.selectedVariant);
             const newQty = item.quantity + delta;
-            return newQty > 0 ? { ...item, quantity: Math.min(2000, newQty) } : null;
+            if (newQty <= 0) return null;
+            return { ...item, quantity: Math.min(Math.max(1, maxStock), newQty) };
           }
           return item;
         })
@@ -588,6 +696,16 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       selectedProduct,
       openProductModal,
       closeProductModal,
+      wishlistIds,
+      wishlistProducts,
+      wishlistCount,
+      toggleWishlist,
+      isWishlisted,
+      isWishlistOpen,
+      setIsWishlistOpen,
+      lookbookProduct,
+      openLookbook,
+      closeLookbook,
       isSayHelloOpen,
       setIsSayHelloOpen,
       isSearchOpen,
@@ -607,6 +725,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       cartCount,
       isCartOpen,
       selectedProduct,
+      wishlistIds,
+      wishlistProducts,
+      wishlistCount,
+      toggleWishlist,
+      isWishlisted,
+      isWishlistOpen,
+      lookbookProduct,
+      openLookbook,
+      closeLookbook,
       isSayHelloOpen,
       isSearchOpen,
       isCheckoutHandoff,

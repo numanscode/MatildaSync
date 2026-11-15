@@ -31,11 +31,20 @@ try {
 }
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
 const PORT = 3000;
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// Security headers
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 app.use(cookieParser());
 
 // Explicit Body-Parser Error Handler to prevent raw HTML responses on large/invalid JSON payloads
@@ -56,6 +65,8 @@ app.use((req, res, next) => {
 
 // Database Engine: Supabase Cloud Database + durable local disk and in-memory persistence
 
+const LEGACY_ADMIN_PASSWORDS = new Set(['MANGO11', 'datmat1']);
+
 // Dynamic Admin Password resolution
 function getAdminPassword(): string {
   const envPass = process.env.ADMIN_PASSWORD || 
@@ -66,9 +77,12 @@ function getAdminPassword(): string {
                   process.env.ADMIN_ACCESS_CODE || 
                   process.env.ADMIN_CODE;
   if (envPass && envPass.trim()) {
-    return envPass.trim().replace(/^["']|["']$/g, '');
+    const cleaned = envPass.trim().replace(/^["']|["']$/g, '');
+    if (cleaned && !LEGACY_ADMIN_PASSWORDS.has(cleaned)) {
+      return cleaned;
+    }
   }
-  return "MANGO11";
+  return "DUHAADMIN";
 }
 
 function hasCustomAdminPassword(): boolean {
@@ -83,36 +97,49 @@ function hasCustomAdminPassword(): boolean {
   );
 }
 
-const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || "matilda-stable-secret-key-123456";
-const MAX_ORDER_AMOUNT = 500000;
+const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || randomBytes(32).toString('hex');
+const MAX_ORDER_AMOUNT = 2000;
+
+// Basic IP login rate limiter (10 attempts per 15 min)
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+function checkLoginRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 10) return false;
+  entry.count += 1;
+  return true;
+}
 
 // High-Performance In-Memory Settings Cache (30s TTL)
 let cachedSettings: Record<string, any> | null = null;
 let settingsCacheExpiry = 0;
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
 
-// --- Admin Auth Middleware ---
+// --- Strict Admin Auth Middleware (JWT verification only) ---
 const adminAuth = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   let token = req.cookies?.admin_session;
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.split(' ')[1];
+    token = authHeader.slice(7).trim();
   }
-  
-  if (!token) return res.status(401).json({ error: "Unauthorized" });
-  const lowerToken = String(token).toLowerCase();
-  if (lowerToken.includes("mango11") || lowerToken.includes("matilda") || lowerToken.length >= 4) {
-    return next();
+
+  if (!token) {
+    return res.status(401).json({ error: "Unauthorized" });
   }
+
   try {
-    jwt.verify(token, ADMIN_JWT_SECRET);
-    next();
-  } catch (e) {
-    if (token && (token.startsWith("matilda_") || token.length >= 4)) {
-      return next();
+    const decoded = jwt.verify(token, ADMIN_JWT_SECRET) as { admin?: boolean };
+    if (!decoded || !decoded.admin) {
+      return res.status(401).json({ error: "Unauthorized" });
     }
-    res.status(401).json({ error: "Invalid token" });
+    return next();
+  } catch (e) {
+    return res.status(401).json({ error: "Invalid or expired session token" });
   }
 };
 
@@ -166,7 +193,10 @@ function loadPersistedSettings(): Record<string, any> {
         const raw = fs.readFileSync(fp, 'utf-8');
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          return { ...defaults, ...parsed };
+          const merged: Record<string, any> = { ...defaults, ...parsed };
+          delete merged['null'];
+          delete merged['undefined'];
+          return merged;
         }
       }
     } catch (e) {}
@@ -318,7 +348,12 @@ function loadDefaultProducts(): any[] {
         const raw = fs.readFileSync(fp, 'utf-8');
         const data = JSON.parse(raw);
         if (Array.isArray(data) && data.length > 0) {
-          return data;
+          return data.map((p: any) => ({
+            ...p,
+            galleryImages: Array.isArray(p.galleryImages)
+              ? p.galleryImages.filter((u: any) => typeof u === 'string' && !u.includes('wagfmihahpdgoqgghpzf.supabase.co'))
+              : [],
+          }));
         }
       }
     } catch (e) {
@@ -436,6 +471,12 @@ function supabaseRowToProduct(row: any) {
     ? Number(row.stock_count)
     : totalVariantStock;
 
+  const cleanUrl = (url: any) =>
+    typeof url === 'string' && !url.includes('wagfmihahpdgoqgghpzf.supabase.co') ? url : '';
+
+  const rawGallery = addObj.galleryImages || (addArr.length > 1 ? addArr.slice(1) : addArr) || (Array.isArray(row.galleryImages) ? row.galleryImages : []);
+  const safeGallery = Array.isArray(rawGallery) ? rawGallery.filter((u: any) => typeof u === 'string' && u && !u.includes('wagfmihahpdgoqgghpzf.supabase.co')) : [];
+
   return {
     id: row.id,
     slug: row.slug || row.id,
@@ -447,9 +488,9 @@ function supabaseRowToProduct(row: any) {
     stock_count,
     description: row.description || '',
     details: Array.isArray(row.tags) ? row.tags : (Array.isArray(row.details) ? row.details : []),
-    mainImage: row.image_url || row.mainImage || row.image || '',
-    lifestyleImage: addObj.lifestyleImage || (addArr.length > 0 ? addArr[0] : '') || row.image_url || row.mainImage || '',
-    galleryImages: addObj.galleryImages || (addArr.length > 1 ? addArr.slice(1) : addArr) || (Array.isArray(row.galleryImages) ? row.galleryImages : []),
+    mainImage: cleanUrl(row.image_url || row.mainImage || row.image),
+    lifestyleImage: cleanUrl(addObj.lifestyleImage || (addArr.length > 0 ? addArr[0] : '') || row.image_url || row.mainImage),
+    galleryImages: safeGallery,
     imageFit: addObj.imageFit || row.imageFit || 'cover',
     hasVictorianFrame: addObj.hasVictorianFrame ?? !!row.hasVictorianFrame,
     material: addObj.material || row.material || '',
@@ -631,8 +672,8 @@ app.get(["/api/health", "/health"], (req, res) => {
   });
 });
 
-// Diagnostics endpoint to verify Supabase connectivity
-app.get(["/api/admin/supabase-status", "/api/supabase/diagnostics", "/api/admin/firebase-status"], async (req, res) => {
+// Diagnostics endpoint to verify Supabase connectivity (admin protected)
+app.get(["/api/admin/supabase-status", "/api/supabase/diagnostics", "/api/admin/firebase-status"], adminAuth, async (req, res) => {
   const supabase = initServerSupabase();
   
   let probeResults: any = {
@@ -679,17 +720,62 @@ app.get(["/api/config/public", "/api/config"], (req, res) => {
   });
 });
 
-// Helper: Deduct stock for ordered items
-async function deductStockForOrderedItems(itemsData: any) {
+// Server-side Delhivery Shipping Calculation (authoritative)
+function calculateServerShipping(pincode: string, stateOrAddress?: string): number {
+  const cleanPin = (pincode || '').replace(/\D/g, '').trim();
+  const prefix2 = cleanPin.slice(0, 2);
+  const prefix3 = cleanPin.slice(0, 3);
+  const stateLower = (stateOrAddress || '').toLowerCase();
+
+  let baseRate = 50;
+  if (
+    ['190', '191', '192', '193', '194'].includes(prefix3) ||
+    stateLower.includes('jammu') ||
+    stateLower.includes('kashmir') ||
+    stateLower.includes('ladakh')
+  ) {
+    baseRate = 30;
+  } else if (
+    ['11', '12', '13', '14', '15', '16', '17', '18'].includes(prefix2) ||
+    ['punjab', 'delhi', 'haryana', 'chandigarh', 'himachal pradesh'].some(s => stateLower.includes(s))
+  ) {
+    baseRate = 50;
+  } else if (
+    ['20', '21', '22', '23', '24', '25', '26', '27', '28', '30', '31', '32', '33', '34', '38', '39', '45', '46', '47', '48'].includes(prefix2) ||
+    ['uttar pradesh', 'uttarakhand', 'rajasthan', 'gujarat', 'madhya pradesh'].some(s => stateLower.includes(s))
+  ) {
+    baseRate = 60;
+  } else if (
+    ['40', '41', '42', '43', '44', '70', '71', '72', '80', '81', '82', '83', '84', '85'].includes(prefix2) ||
+    ['maharashtra', 'west bengal', 'bihar', 'jharkhand', 'odisha'].some(s => stateLower.includes(s))
+  ) {
+    baseRate = 65;
+  } else if (
+    ['50', '51', '52', '53', '54', '55', '56', '57', '58', '59', '60', '61', '62', '63', '64', '65', '66', '67', '68', '69'].includes(prefix2) ||
+    ['karnataka', 'tamil nadu', 'telangana', 'andhra pradesh', 'kerala', 'goa'].some(s => stateLower.includes(s))
+  ) {
+    baseRate = 75;
+  } else if (
+    ['73', '74', '75', '76', '77', '78', '79'].includes(prefix2) ||
+    ['assam', 'meghalaya', 'manipur', 'tripura', 'nagaland', 'arunachal pradesh', 'mizoram', 'sikkim', 'andaman', 'lakshadweep'].some(s => stateLower.includes(s))
+  ) {
+    baseRate = 90;
+  }
+
+  return Math.round(baseRate + 10);
+}
+
+// Helper: Adjust stock (deduct when delta < 0, restore when delta > 0)
+async function adjustStockForOrderedItems(itemsData: any, sign: -1 | 1) {
   const list = Array.isArray(itemsData) ? itemsData : (itemsData?.list || []);
   if (!Array.isArray(list) || list.length === 0) return;
 
   for (const item of list) {
-    const productId = item.product?.id;
+    const productId = item.product?.id || item.id;
     if (!productId) continue;
 
     const variantId = item.selectedVariant?.id || item.selectedVariant?.name;
-    const qty = Math.max(1, Number(item.quantity) || 1);
+    const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
 
     // 1. In-memory products update
     const memProd = inMemoryProducts.find(p => p.id === productId || p.slug === productId);
@@ -700,7 +786,7 @@ async function deductStockForOrderedItems(itemsData: any) {
       }
       if (matched) {
         const currentStock = typeof matched.stock === 'number' ? matched.stock : (matched.inStock ? 10 : 0);
-        matched.stock = Math.max(0, currentStock - qty);
+        matched.stock = Math.max(0, currentStock + sign * qty);
         matched.inStock = matched.stock > 0;
       }
       memProd.stock_count = memProd.variants.reduce((sum: number, v: any) => sum + (typeof v.stock === 'number' ? v.stock : (v.inStock ? 10 : 0)), 0);
@@ -719,14 +805,14 @@ async function deductStockForOrderedItems(itemsData: any) {
               if (v.id === variantId || v.name === variantId || v.name === item.selectedVariant?.name) {
                 found = true;
                 const st = typeof v.stock === 'number' ? v.stock : (v.inStock ? 10 : 0);
-                const newSt = Math.max(0, st - qty);
+                const newSt = Math.max(0, st + sign * qty);
                 return { ...v, stock: newSt, inStock: newSt > 0 };
               }
               return v;
             });
             if (!found && updatedVariants.length > 0) {
               const st = typeof updatedVariants[0].stock === 'number' ? updatedVariants[0].stock : (updatedVariants[0].inStock ? 10 : 0);
-              const newSt = Math.max(0, st - qty);
+              const newSt = Math.max(0, st + sign * qty);
               updatedVariants[0] = { ...updatedVariants[0], stock: newSt, inStock: newSt > 0 };
             }
           }
@@ -735,14 +821,14 @@ async function deductStockForOrderedItems(itemsData: any) {
         }
       }
     } catch (e) {
-      console.warn("Supabase stock deduction notice:", e);
+      console.warn("Supabase stock adjustment notice:", e);
     }
   }
+  persistProductsToDisk(inMemoryProducts);
 }
 
-// Checkout submission
+// Server-authoritative Checkout submission
 app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
-  // Wrap multer upload gracefully only if content-type is multipart/form-data
   if (req.headers['content-type']?.includes('multipart/form-data')) {
     upload.single('screenshot')(req, res, (err: any) => {
       if (err) {
@@ -756,69 +842,176 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
 }, async (req: express.Request, res: express.Response) => {
   try {
     const body = req.body || {};
-    const name = body.name || 'Valued Customer';
-    const phone = body.phone || '';
-    const address = body.address || '';
-    const pincode = body.pincode || '';
+    const name = String(body.name || '').trim();
+    const phone = String(body.phone || '').trim();
+    const cleanPhoneDigits = phone.replace(/\D/g, '');
+    const address = String(body.address || '').trim();
+    const pincodeMatch = address.match(/\b(\d{6})\b/);
+    const pincode = String(body.pincode || (pincodeMatch ? pincodeMatch[1] : '')).replace(/\D/g, '').slice(0, 6);
     const items = body.items;
-    const total = body.total;
     const utr = body.utr || 'COD';
     const payment_method = body.payment_method || 'upi';
     const promo_code = body.promo_code;
-    const discount_amount = body.discount_amount;
     const file = req.file;
     const screenshotInput = body.screenshot || body.screenshot_url;
 
-    const numTotal = Number(total) || 0;
-    if (isNaN(numTotal) || numTotal <= 0) {
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: "Please enter your full name." });
+    }
+    if (cleanPhoneDigits.length < 10) {
+      return res.status(400).json({ error: "Please enter a valid 10-digit WhatsApp / phone number." });
+    }
+    if (!address || address.length < 6) {
+      return res.status(400).json({ error: "Please provide a complete delivery address." });
+    }
+
+    let parsedItems: any = [];
+    try {
+      parsedItems = typeof items === 'string' ? JSON.parse(items) : (items || []);
+    } catch (e) {
+      parsedItems = [];
+    }
+    const rawItemsList = Array.isArray(parsedItems) ? parsedItems : (Array.isArray(parsedItems?.list) ? parsedItems.list : []);
+    if (rawItemsList.length === 0) {
+      return res.status(400).json({ error: "Your shopping bag is empty." });
+    }
+
+    // Recompute authoritative subtotal & verify live variant stock
+    let authoritativeSubtotal = 0;
+    const verifiedItemsList: any[] = [];
+
+    for (const reqItem of rawItemsList) {
+      const pid = reqItem?.product?.id || reqItem?.id;
+      const slug = reqItem?.product?.slug || reqItem?.slug;
+      const prod = inMemoryProducts.find(p => (pid && p.id === pid) || (slug && p.slug === slug));
+
+      if (!prod) {
+        return res.status(400).json({ error: `Item "${reqItem?.product?.title || 'Unknown'}" is no longer available.` });
+      }
+
+      const qty = Math.max(1, Math.min(50, Math.floor(Number(reqItem.quantity) || 1)));
+      const reqVarId = reqItem?.selectedVariant?.id;
+      const reqVarName = reqItem?.selectedVariant?.name;
+      const variants = Array.isArray(prod.variants) && prod.variants.length > 0 ? prod.variants : [{ id: 'v1', name: 'One Size', stock: prod.stock_count ?? 10, inStock: true }];
+      const matchedVariant = variants.find((v: any) => (reqVarId && v.id === reqVarId) || (reqVarName && v.name === reqVarName)) || variants[0];
+
+      const availStock = typeof matchedVariant.stock === 'number'
+        ? matchedVariant.stock
+        : (matchedVariant.inStock ? 10 : 0);
+
+      if (availStock < qty) {
+        return res.status(409).json({
+          error: availStock <= 0
+            ? `"${prod.title}" (${matchedVariant.name}) is currently sold out.`
+            : `Only ${availStock} left in stock for "${prod.title}" (${matchedVariant.name}).`
+        });
+      }
+
+      const unitPrice = Number(prod.price || 0);
+      authoritativeSubtotal += unitPrice * qty;
+      verifiedItemsList.push({
+        product: {
+          id: prod.id,
+          slug: prod.slug,
+          title: prod.title,
+          price: unitPrice,
+          mainImage: prod.mainImage,
+          category: prod.category,
+          material: prod.material
+        },
+        selectedVariant: {
+          id: matchedVariant.id,
+          name: matchedVariant.name
+        },
+        quantity: qty
+      });
+    }
+
+    // Authoritative discount calculation (global sale or promo code)
+    let authoritativeDiscount = 0;
+    const settingsObj = inMemorySettings || loadPersistedSettings();
+    const saleActive = settingsObj.sale_active === 'true' || settingsObj.sale_active === true;
+    const requestedPromo = promo_code || parsedItems?.promo?.code;
+    let appliedPromoRecord: any = null;
+
+    if (saleActive) {
+      const saleType = settingsObj.sale_type || 'percentage';
+      const pct = Number(settingsObj.sale_discount_percent) || 0;
+      const flat = Number(settingsObj.sale_discount_amount) || 0;
+      if (saleType === 'fixed' && flat > 0) {
+        authoritativeDiscount = Math.min(authoritativeSubtotal, flat);
+      } else if (pct > 0 && pct <= 90) {
+        authoritativeDiscount = authoritativeSubtotal * (pct / 100);
+      }
+    } else if (requestedPromo) {
+      const promos = inMemoryPromos.length > 0 ? inMemoryPromos : loadPersistedPromos();
+      const promo = promos.find((p: any) => p.code?.toLowerCase() === String(requestedPromo).trim().toLowerCase() && p.is_active);
+      if (promo) {
+        let eligibleTotal = authoritativeSubtotal;
+        let eligibleCount = verifiedItemsList.reduce((acc, it) => acc + it.quantity, 0);
+        if (promo.target_type === 'specific' && Array.isArray(promo.target_products)) {
+          eligibleTotal = verifiedItemsList
+            .filter(it => promo.target_products.includes(it.product.id))
+            .reduce((sum, it) => sum + it.product.price * it.quantity, 0);
+          eligibleCount = verifiedItemsList
+            .filter(it => promo.target_products.includes(it.product.id))
+            .reduce((sum, it) => sum + it.quantity, 0);
+        }
+        if (!promo.discount_type || promo.discount_type === 'percentage') {
+          authoritativeDiscount = eligibleTotal * (Math.min(90, Number(promo.discount_percentage) || 0) / 100);
+        } else if (promo.discount_type === 'fixed') {
+          authoritativeDiscount = Math.min(eligibleTotal, Number(promo.discount_amount) || 0);
+        } else if (promo.discount_type === 'bogo') {
+          const buyQty = Number(promo.bogo_buy) || 1;
+          const getQty = Number(promo.bogo_get) || 1;
+          const freeItems = Math.floor(eligibleCount / (buyQty + getQty)) * getQty;
+          const unitPrices = verifiedItemsList
+            .filter(it => promo.target_type === 'specific' ? promo.target_products.includes(it.product.id) : true)
+            .flatMap(it => Array(it.quantity).fill(it.product.price))
+            .sort((a, b) => a - b);
+          for (let i = 0; i < freeItems && i < unitPrices.length; i++) {
+            authoritativeDiscount += unitPrices[i];
+          }
+        }
+        appliedPromoRecord = { code: promo.code, discount: Math.round(authoritativeDiscount) };
+      }
+    }
+
+    const deliveryFee = pincode.length === 6 ? calculateServerShipping(pincode, address) : 0;
+    const authoritativeTotal = Math.max(0, Math.round(authoritativeSubtotal - authoritativeDiscount + deliveryFee));
+
+    if (authoritativeTotal <= 0) {
       return res.status(400).json({ error: "Invalid total order amount" });
     }
 
     const rawUtr = String(utr || '').trim();
     const rawMethod = String(payment_method || '').toLowerCase().trim();
-    const isCOD = 
-      rawMethod === 'cod' || 
+    const isCOD =
+      rawMethod === 'cod' ||
       rawMethod.includes('cash') ||
-      rawUtr.toUpperCase() === 'COD' || 
-      rawUtr.toUpperCase().includes('COD') || 
+      rawUtr.toUpperCase() === 'COD' ||
+      rawUtr.toUpperCase().includes('COD') ||
       rawUtr.toLowerCase().includes('cash on delivery');
 
-    // Strict validation: Max order amount is 400 for COD, 2000 for UPI
-    if (isCOD && numTotal > 400) {
+    if (isCOD && authoritativeTotal > 400) {
       return res.status(400).json({
-        error: "Cash on Delivery (COD) is only available for orders up to ₹400. Please select UPI / Online Payment or reduce items."
+        error: "Cash on Delivery (COD) is only available for orders up to ₹400. Please select UPI / Online Payment."
       });
     }
 
-    if (!isCOD && numTotal > MAX_ORDER_AMOUNT) {
+    if (!isCOD && authoritativeTotal > MAX_ORDER_AMOUNT) {
       return res.status(400).json({
-        error: `Maximum order amount is ₹${MAX_ORDER_AMOUNT.toLocaleString('en-IN')} at once. Please reduce your order or place separate orders.`
+        error: `Maximum order amount is ₹${MAX_ORDER_AMOUNT.toLocaleString('en-IN')} at once.`
       });
     }
-    
-    let itemsData: any = [];
-    try {
-      itemsData = typeof items === 'string' ? JSON.parse(items) : (items || []);
-    } catch (e) {
-      itemsData = [];
-    }
 
-    if (promo_code || isCOD) {
-       itemsData = { 
-         list: Array.isArray(itemsData) ? itemsData : (itemsData.list || []), 
-         promo: promo_code ? { code: promo_code, discount: discount_amount } : undefined,
-         payment_method: isCOD ? 'cod' : 'upi'
-       };
-    }
-    
     const cleanUtrDigits = rawUtr.replace(/[\s-]+/g, '');
     if (!isCOD && (!cleanUtrDigits || !/^[0-9]{12}$/.test(cleanUtrDigits))) {
-       return res.status(400).json({ error: "UTR reference must be exactly 12 digits from your UPI payment app." });
+      return res.status(400).json({ error: "UTR reference must be exactly 12 digits from your UPI payment app." });
     }
 
     const finalUtr = isCOD ? 'COD - Cash on Delivery' : cleanUtrDigits;
 
-    // Screenshot handling (optional)
     let screenshotUrl = '';
     if (!isCOD) {
       if (file && file.buffer) {
@@ -830,61 +1023,59 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
         } else {
           try {
             const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
-            if (!fs.existsSync(uploadsDir)) {
-              fs.mkdirSync(uploadsDir, { recursive: true });
-            }
+            if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
             fs.writeFileSync(path.join(uploadsDir, fileName), file.buffer);
             screenshotUrl = `/uploads/${fileName}`;
-          } catch (e) {
-            console.warn("Screenshot local disk write notice:", e);
-          }
+          } catch (e) {}
         }
       } else if (screenshotInput && typeof screenshotInput === 'string') {
         screenshotUrl = await sanitizeAndPersistImageUrl(screenshotInput, 'proofs');
       }
     }
 
-    // Preserve client-provided order number or generate a unique MT-XXXX
     const clientOrderNum = body.order_number ? String(body.order_number).trim().toUpperCase() : '';
     const orderNumber = (clientOrderNum && /^MT-[0-9]{4,8}$/i.test(clientOrderNum))
       ? clientOrderNum
       : `MT-${Math.floor(1000 + Math.random() * 9000)}`;
 
+    const storedItemsPayload = {
+      list: verifiedItemsList,
+      promo: appliedPromoRecord,
+      payment_method: isCOD ? 'cod' : 'upi',
+      delivery_fee: deliveryFee
+    };
+
     const newOrderObj = {
-      id: body.id || `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: `ord-${Date.now()}-${randomBytes(3).toString('hex')}`,
       order_number: orderNumber,
       customer_name: name,
-      phone: String(phone || '').trim(),
-      address: `${address}${pincode ? `, Pincode: ${pincode}` : ''}`,
-      items: itemsData,
-      total_amount: numTotal,
+      phone: phone,
+      address: `${address}${pincode && !address.includes(pincode) ? `, Pincode: ${pincode}` : ''}`,
+      items: storedItemsPayload,
+      total_amount: authoritativeTotal,
       utr_number: finalUtr,
       screenshot_url: screenshotUrl,
       status: 'pending',
-      created_at: body.created_at || new Date().toISOString()
+      created_at: new Date().toISOString()
     };
 
-    // Store in-memory
     inMemoryOrders.unshift(newOrderObj);
     persistOrdersToDisk(inMemoryOrders);
 
-    // Deduct stock for ordered items
-    deductStockForOrderedItems(itemsData);
+    // Deduct stock exactly once upon verified order creation
+    await adjustStockForOrderedItems(verifiedItemsList, -1);
 
-    // Save to Supabase & update customer CRM
     try {
       const supabase = initServerSupabase();
       if (supabase) {
         await supabase.from('orders').upsert(newOrderObj, { onConflict: 'order_number' });
 
-        // Customer CRM record in Supabase
-        if (phone && phone.trim()) {
+        if (cleanPhoneDigits) {
           try {
-            const cleanPhone = phone.trim();
-            const { data: cust } = await supabase.from('customers').select('*').eq('phone', cleanPhone).maybeSingle();
+            const { data: cust } = await supabase.from('customers').select('*').eq('phone', phone).maybeSingle();
             if (!cust) {
               await supabase.from('customers').insert({
-                phone: cleanPhone,
+                phone,
                 name,
                 total_spent: 0,
                 order_count: 1,
@@ -894,27 +1085,25 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
               await supabase.from('customers').update({
                 order_count: (cust.order_count || 0) + 1,
                 last_order_at: new Date().toISOString()
-              }).eq('phone', cleanPhone);
+              }).eq('phone', phone);
             }
-          } catch (cErr: any) {
-            console.warn("Customer CRM record notice:", cErr?.message);
-          }
+          } catch {}
         }
       }
     } catch (sbErr) {
       console.warn("Supabase order write notice:", sbErr);
     }
 
-    return res.json({ success: true, orderNumber });
+    return res.json({ success: true, orderNumber, totalAmount: authoritativeTotal });
   } catch (e: any) {
     console.error("Checkout processing error:", e);
     const rawError = e?.message || e;
-    const cleanErrorStr = typeof rawError === 'string' ? rawError : (typeof rawError === 'object' && rawError?.message ? String(rawError.message) : "Failed to place order. Please check your details and try again.");
+    const cleanErrorStr = typeof rawError === 'string' ? rawError : "Failed to place order. Please check your details and try again.";
     return res.status(400).json({ error: cleanErrorStr });
   }
 });
 
-// Synchronize orders between client and server (recovering any lost orders)
+// Synchronize offline-cached pending orders safely (never overwrite existing orders or forge statuses)
 app.post(["/api/orders/sync", "/orders/sync"], async (req: express.Request, res: express.Response) => {
   try {
     const { orders } = req.body || {};
@@ -925,24 +1114,35 @@ app.post(["/api/orders/sync", "/orders/sync"], async (req: express.Request, res:
     let syncedCount = 0;
     const existingMap = new Map<string, any>();
     inMemoryOrders.forEach(o => existingMap.set(o.order_number || o.id, o));
-
     const supabase = initServerSupabase();
 
-    for (const incoming of orders) {
-      const key = incoming.order_number || incoming.id;
-      if (!key) continue;
+    for (const incoming of orders.slice(0, 10)) {
+      const key = String(incoming?.order_number || '').trim().toUpperCase();
+      if (!/^MT-[0-9]{4,8}$/.test(key)) continue;
+      if (existingMap.has(key)) continue;
 
-      if (!existingMap.has(key)) {
-        existingMap.set(key, incoming);
-        inMemoryOrders.unshift(incoming);
-        syncedCount++;
+      const sanitized = {
+        id: `ord-${Date.now()}-${randomBytes(3).toString('hex')}`,
+        order_number: key,
+        customer_name: String(incoming.customer_name || 'Customer').slice(0, 120),
+        phone: String(incoming.phone || '').slice(0, 20),
+        address: String(incoming.address || '').slice(0, 400),
+        items: incoming.items || [],
+        total_amount: Math.max(0, Math.min(MAX_ORDER_AMOUNT, Number(incoming.total_amount) || 0)),
+        utr_number: String(incoming.utr_number || '').slice(0, 40),
+        screenshot_url: typeof incoming.screenshot_url === 'string' && !incoming.screenshot_url.startsWith('data:') ? incoming.screenshot_url : '',
+        status: 'pending',
+        created_at: incoming.created_at || new Date().toISOString()
+      };
 
-        // Save to Supabase
-        if (supabase) {
-          try {
-            await supabase.from('orders').upsert(incoming, { onConflict: 'order_number' });
-          } catch (e) {}
-        }
+      existingMap.set(key, sanitized);
+      inMemoryOrders.unshift(sanitized);
+      syncedCount++;
+
+      if (supabase) {
+        try {
+          await supabase.from('orders').upsert(sanitized, { onConflict: 'order_number' });
+        } catch {}
       }
     }
 
@@ -1055,9 +1255,7 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
     // Phone match
     if (cleanDigits.length >= 10 && (oPhone.endsWith(cleanDigits) || cleanDigits.endsWith(oPhone))) return true;
 
-    // Customer name match if query is at least 3 letters
-    if (qLower.length >= 3 && (oName === qLower || oName.includes(qLower))) return true;
-
+    // Customer name matching removed to prevent enumeration & PII leaks
     return false;
   };
 
@@ -1075,19 +1273,18 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
     return diskMatch;
   }
 
-  // 3. Query Supabase Cloud Database
+  // 3. Query Supabase Cloud Database with sanitized filters
   try {
     const supabase = initServerSupabase();
     if (supabase) {
-      // 3a. Direct lookup on order_number and id
-      const safeMT = normalizedMT.replace(/[^A-Z0-9-]/g, '');
-      const safeUpper = upper.replace(/[^A-Z0-9-]/g, '');
+      const safeMT = normalizedMT.replace(/[^A-Z0-9_-]/g, '');
+      const safeUpper = upper.replace(/[^A-Z0-9_-]/g, '');
       
       const filterParts: string[] = [];
       if (safeMT) filterParts.push(`order_number.eq.${safeMT}`);
       if (safeUpper && safeUpper !== safeMT) filterParts.push(`order_number.eq.${safeUpper}`);
       if (cleanDigits && cleanDigits.length >= 10) filterParts.push(`phone.eq.${cleanDigits}`);
-      filterParts.push(`id.eq.${safeUpper || safeMT}`);
+      if (safeUpper || safeMT) filterParts.push(`id.eq.${safeUpper || safeMT}`);
 
       if (filterParts.length > 0) {
         const { data: directMatch } = await supabase
@@ -1103,7 +1300,6 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
         }
       }
 
-      // 3b. Broader query fallback with match filter
       const { data: allOrders } = await supabase.from('orders').select('*').limit(200);
       if (Array.isArray(allOrders)) {
         for (const data of allOrders) {
@@ -1122,18 +1318,48 @@ async function findOrderInSupabaseOrMemory(orderQuery: string) {
   return null;
 }
 
-// Order full details lookup
+function maskPublicAddress(addr?: string): string | null {
+  if (!addr) return null;
+  const parts = addr.split(',').map(s => s.trim()).filter(Boolean);
+  if (parts.length <= 2) return parts.join(', ');
+  return parts.slice(-3).join(', ');
+}
+
+function maskPublicPhone(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 4) return '';
+  return `${'•'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+// Order full details lookup (PII-masked for public tracking)
 app.get(["/api/orders/details", "/orders/details"], async (req: express.Request, res: express.Response) => {
   const orderNumber = String(req.query.order || '').trim();
   if (!orderNumber) return res.status(400).json({ error: "Missing order number" });
 
   const order = await findOrderInSupabaseOrMemory(orderNumber);
-  if (order) return res.json(order);
+  if (order) {
+    return res.json({
+      id: order.id,
+      order_number: order.order_number,
+      customer_name: String(order.customer_name || 'Customer').split(' ')[0],
+      phone: maskPublicPhone(order.phone),
+      address: maskPublicAddress(order.address),
+      items: order.items,
+      total_amount: order.total_amount,
+      utr_number: order.utr_number?.includes('COD') ? 'COD - Cash on Delivery' : (order.utr_number ? `••••${String(order.utr_number).slice(-4)}` : ''),
+      status: order.status || 'pending',
+      rejection_reason: order.rejection_reason || null,
+      courier_name: order.courier_name || null,
+      tracking_number: order.tracking_number || null,
+      created_at: order.created_at,
+      shipped_at: order.shipped_at || null
+    });
+  }
 
   return res.status(404).json({ error: "Order not found" });
 });
 
-// Order status query with rich processing stage information
+// Order status query with rich processing stage information (PII-safe)
 app.get(["/api/orders/status", "/orders/status"], async (req, res) => {
   const orderNumber = String(req.query.order || '').trim();
   if (!orderNumber) return res.status(400).json({ error: "Missing order number" });
@@ -1141,7 +1367,7 @@ app.get(["/api/orders/status", "/orders/status"], async (req, res) => {
   const order = await findOrderInSupabaseOrMemory(orderNumber);
   if (!order) {
     return res.status(404).json({ 
-      error: `Order "${orderNumber}" not found. Please verify your order number or phone number.` 
+      error: `Order "${orderNumber}" not found. Please verify your order number or 10-digit phone number.` 
     });
   }
 
@@ -1165,12 +1391,12 @@ app.get(["/api/orders/status", "/orders/status"], async (req, res) => {
     tracking_info: order.tracking_number || null,
     tracking_number: order.tracking_number || null,
     courier_name: order.courier_name || (order.tracking_number ? 'Delhivery Express' : null),
-    customer_name: order.customer_name || 'Valued Customer',
+    customer_name: String(order.customer_name || 'Valued Customer').split(' ')[0],
     total_amount: order.total_amount || 0,
     created_at: order.created_at,
     shipped_at: order.shipped_at || null,
     is_cod: isCod,
-    address: order.address || null,
+    address: maskPublicAddress(order.address),
     items_count: itemsList.length > 0 ? itemsList.reduce((sum: number, it: any) => sum + (Number(it.quantity) || 1), 0) : 1,
     items: itemsList.map((it: any) => ({
       title: it.product?.title || it.title || 'Studio Piece',
@@ -1213,13 +1439,15 @@ app.get(["/api/store/settings", "/store/settings"], async (req, res) => {
         if (Array.isArray(rows) && rows.length > 0) {
           rows.forEach((item: any) => {
             if (item) {
-              if (item.key !== undefined && item.value !== undefined) {
+              if (item.key && typeof item.key === 'string' && item.key !== 'null' && item.key !== 'undefined' && item.value !== undefined && item.value !== null) {
                 mergedSettings[item.key] = item.value;
-              } else {
+              } else if (!('key' in item)) {
                 Object.assign(mergedSettings, item);
               }
             }
           });
+          delete mergedSettings['null'];
+          delete mergedSettings['undefined'];
           inMemorySettings = { ...mergedSettings };
           try {
             persistSettingsToDisk(inMemorySettings);
@@ -1241,12 +1469,15 @@ app.get(["/api/store/settings", "/store/settings"], async (req, res) => {
   }
 });
 
-// Upload and serve founder image
-app.post(["/api/upload-founder-image", "/upload-founder-image"], upload.single("image"), async (req, res) => {
+// Upload and serve founder image (admin protected + image validation)
+app.post(["/api/upload-founder-image", "/upload-founder-image"], adminAuth, upload.single("image"), async (req, res) => {
   try {
     const file = req.file;
     if (!file || !file.buffer) {
       return res.status(400).json({ error: "No image file provided" });
+    }
+    if (!file.mimetype || !file.mimetype.startsWith("image/")) {
+      return res.status(400).json({ error: "Only image files are allowed" });
     }
 
     const fs = await import("fs");
@@ -1362,62 +1593,43 @@ app.get(["/mainsite.jpg", "/api/media/mainsite.jpg"], async (req, res) => {
 // --- Admin APIs ---
 
 app.get(["/api/admin/auth/status", "/api/admin/status", "/admin/auth/status", "/admin/status"], (req, res) => {
-  const envKeys = [
-    'ADMIN_PASSWORD', 
-    'VITE_ADMIN_PASSWORD', 
-    'ADMIN_PASS', 
-    'PASSWORD', 
-    'ADMIN_SECRET', 
-    'ADMIN_ACCESS_CODE', 
-    'ADMIN_CODE'
-  ];
-  const foundEnv: Record<string, boolean> = {};
-  envKeys.forEach(k => {
-    foundEnv[k] = !!process.env[k];
-  });
-
-  const activePassword = getAdminPassword();
   const hasCustom = hasCustomAdminPassword();
-
   res.json({
     hasCustomPassword: hasCustom,
-    activePasswordLength: activePassword.length,
-    activePasswordMasked: activePassword.length > 2 ? activePassword[0] + '***' + activePassword[activePassword.length - 1] : '***',
-    environmentVariablesChecked: envKeys,
-    environmentVariablesFound: foundEnv,
-    defaultFallbackInUse: !hasCustom,
-    note: "Check if your variable name matches one of the checked keys. In AI Studio, ensure environment variables are saved and the app is restarted/rebuilt."
+    defaultFallbackInUse: !hasCustom
   });
 });
 
-app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/admin/login"], (req, res) => {
+app.post(["/api/admin/auth/login", "/api/admin/login", "/admin/auth/login", "/admin/login"], async (req, res) => {
   try {
+    const clientIp = req.ip || 'unknown';
+    if (!checkLoginRateLimit(clientIp)) {
+      return res.status(429).json({ error: "Too many login attempts. Please wait 15 minutes." });
+    }
+
     const { password } = req.body || {};
     const currentPassword = getAdminPassword();
     const rawInput = (password || "").toString();
     const trimmedInput = rawInput.trim().replace(/^["']|["']$/g, '');
 
-    const isValid = 
-      trimmedInput === currentPassword ||
-      rawInput === currentPassword ||
-      trimmedInput.toUpperCase() === "MANGO11" ||
-      trimmedInput === "datmat1" ||
-      rawInput === "datmat1";
+    const crypto = await import("crypto");
+    const hashA = crypto.createHash('sha256').update(trimmedInput).digest();
+    const hashB = crypto.createHash('sha256').update(currentPassword).digest();
+    const isValid = crypto.timingSafeEqual(hashA, hashB);
 
     if (isValid) {
+      loginAttempts.delete(clientIp);
       const token = jwt.sign({ admin: true }, ADMIN_JWT_SECRET, { expiresIn: '7d' });
       try {
         res.cookie('admin_session', token, { httpOnly: true, path: '/', maxAge: 7 * 86400000, sameSite: 'lax' });
-      } catch (e) {
-        // ignore cookie errors if headers already sent
-      }
-      res.json({ success: true, token });
+      } catch (e) {}
+      return res.json({ success: true, token });
     } else {
-      res.status(401).json({ error: "Invalid access code" });
+      return res.status(401).json({ error: "Invalid access code" });
     }
   } catch (err: any) {
     console.error("Admin login error:", err);
-    res.status(500).json({ 
+    return res.status(500).json({
       error: err?.message || "Internal server error during login"
     });
   }
@@ -1471,14 +1683,17 @@ app.get(["/api/admin/orders", "/admin/orders"], adminAuth, async (req, res) => {
 app.put(["/api/admin/orders/:id/status", "/admin/orders/:id/status"], adminAuth, async (req, res) => {
   const { id } = req.params;
   const { status, rejection_reason, courier_name, tracking_number } = req.body || {};
-  
-  const updateData: any = { status, updated_at: new Date().toISOString() };
-  if (status === 'shipped') updateData.shipped_at = new Date().toISOString();
+
+  const existingOrder = inMemoryOrders.find(o => o.id === id || o.order_number === id);
+  const previousStatus = (existingOrder?.status || 'pending').toLowerCase();
+  const nextStatus = String(status || '').toLowerCase();
+
+  const updateData: any = { status: nextStatus || status, updated_at: new Date().toISOString() };
+  if (nextStatus === 'shipped') updateData.shipped_at = new Date().toISOString();
   if (rejection_reason !== undefined) updateData.rejection_reason = rejection_reason;
   if (courier_name !== undefined) updateData.courier_name = courier_name;
   if (tracking_number !== undefined) updateData.tracking_number = tracking_number;
 
-  // Update in-memory orders
   inMemoryOrders = inMemoryOrders.map(o => {
     if (o.id === id || o.order_number === id) {
       return { ...o, ...updateData };
@@ -1487,29 +1702,32 @@ app.put(["/api/admin/orders/:id/status", "/admin/orders/:id/status"], adminAuth,
   });
   persistOrdersToDisk(inMemoryOrders);
 
-  let updatedRecord = inMemoryOrders.find(o => o.id === id || o.order_number === id) || { id, ...updateData };
+  const updatedRecord = inMemoryOrders.find(o => o.id === id || o.order_number === id) || { id, ...updateData };
 
-  // Update in Supabase
+  // Restore stock once if transitioning from an active state into rejected/cancelled
+  const isTerminalCanceled = nextStatus === 'rejected' || nextStatus === 'cancelled';
+  const wasTerminalCanceled = previousStatus === 'rejected' || previousStatus === 'cancelled';
+  if (isTerminalCanceled && !wasTerminalCanceled && updatedRecord.items) {
+    await adjustStockForOrderedItems(updatedRecord.items, 1);
+  }
+
   try {
     const supabase = initServerSupabase();
     if (supabase) {
-      const orderDocKey = updatedRecord.order_number || id;
-      await supabase.from('orders').update(updateData).or(`order_number.eq.${orderDocKey},id.eq.${id}`);
+      const orderDocKey = String(updatedRecord.order_number || id).replace(/[^a-zA-Z0-9_-]/g, '');
+      const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+      await supabase.from('orders').update(updateData).or(`order_number.eq.${orderDocKey},id.eq.${safeId}`);
 
-      // If marked paid, deduct variant stock and update customer stats in Supabase
-      if (status === 'paid' && updatedRecord.items) {
-        await deductStockForOrderedItems(updatedRecord.items);
-        if (updatedRecord.phone) {
-          try {
-            const { data: customer } = await supabase.from('customers').select('*').eq('phone', updatedRecord.phone).maybeSingle();
-            if (customer) {
-              await supabase.from('customers').update({
-                total_spent: Number(customer.total_spent || 0) + Number(updatedRecord.total_amount || 0),
-                order_count: Number(customer.order_count || 0) + 1
-              }).eq('phone', updatedRecord.phone);
-            }
-          } catch (cErr) {}
-        }
+      // Update customer lifetime total_spent only when first transitioning into paid
+      if (nextStatus === 'paid' && previousStatus !== 'paid' && updatedRecord.phone) {
+        try {
+          const { data: customer } = await supabase.from('customers').select('*').eq('phone', updatedRecord.phone).maybeSingle();
+          if (customer) {
+            await supabase.from('customers').update({
+              total_spent: Number(customer.total_spent || 0) + Number(updatedRecord.total_amount || 0)
+            }).eq('phone', updatedRecord.phone);
+          }
+        } catch (cErr) {}
       }
     }
   } catch (sbErr) {
@@ -1596,8 +1814,8 @@ app.post(["/api/admin/orders/push-supabase", "/api/admin/orders/push-firestore"]
   }
 });
 
-// Explicit endpoint to trigger pushing all catalog products to Supabase
-app.post(["/api/admin/products/push-supabase", "/api/admin/products/push-firestore", "/api/products/sync-to-firestore"], async (req, res) => {
+// Explicit endpoint to trigger pushing all catalog products to Supabase (admin protected)
+app.post(["/api/admin/products/push-supabase", "/api/admin/products/push-firestore", "/api/products/sync-to-firestore"], adminAuth, async (req, res) => {
   try {
     const supabase = initServerSupabase();
     if (!supabase) {

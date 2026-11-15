@@ -1,24 +1,31 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useCollection } from '../context/CollectionContext';
 
-// High-performance WebGL & Canvas 2D Gradient Shader
-// Emits Matilda's signature luxury palette: Velvet Maroon, Rich Wine, Warm Champagne, and Amber Mist
-// Auto-throttled and pauses when off-screen for 0% CPU/GPU overhead during scrolling
+// Slow-moving blurred procedural silk aura engine
+// Renders soft diffused crimson & warm ivory cloud fields throttled for low CPU/GPU overhead
 export const GradientShader: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { collection } = useCollection();
-  const [isSupported, setIsSupported] = useState(true);
+  const collectionRef = useRef(collection);
+
+  useEffect(() => {
+    collectionRef.current = collection;
+  }, [collection]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    let animId: number;
+    let animId = 0;
     let gl: WebGLRenderingContext | null = null;
-    let isVisible = true;
+    let isVisible = !document.hidden;
     let lastTime = 0;
+    let program: WebGLProgram | null = null;
+    let vs: WebGLShader | null = null;
+    let fs: WebGLShader | null = null;
+    let positionBuffer: WebGLBuffer | null = null;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
 
-    // Check visibility via IntersectionObserver
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
@@ -34,28 +41,28 @@ export const GradientShader: React.FC = () => {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Try WebGL first
     try {
-      gl = canvas.getContext('webgl', { 
-        alpha: true, 
+      gl = canvas.getContext('webgl', {
+        alpha: true,
         antialias: false,
         depth: false,
-        powerPreference: 'low-power'
+        powerPreference: 'low-power',
       });
-    } catch (e) {
+    } catch {
       gl = null;
     }
 
-    // Set canvas dimensions
     const resize = () => {
       if (!canvas) return;
-      // Cap devicePixelRatio at 1.5 to guarantee 60fps on high-res Retina displays
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      // Low internal resolution looks silk-smooth beneath CSS diffusion blur and keeps GPU/CPU load minimal
       const width = window.innerWidth;
       const height = window.innerHeight;
-      
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
+      const aspect = width / Math.max(1, height);
+      const targetW = Math.max(180, Math.min(320, Math.floor(width * 0.25)));
+      const targetH = Math.max(140, Math.min(240, Math.floor(targetW / Math.max(0.5, aspect))));
+
+      canvas.width = targetW;
+      canvas.height = targetH;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
 
@@ -67,8 +74,15 @@ export const GradientShader: React.FC = () => {
     resize();
     window.addEventListener('resize', resize, { passive: true });
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      cancelAnimationFrame(animId);
+    };
+    canvas.addEventListener('webglcontextlost', onContextLost);
+
+    let start2DFallback = true;
+
     if (gl) {
-      // Vertex shader
       const vsSource = `
         attribute vec2 position;
         varying vec2 vUv;
@@ -78,7 +92,6 @@ export const GradientShader: React.FC = () => {
         }
       `;
 
-      // Fragment shader with smooth organic wave harmonic gradients
       const fsSource = `
         precision mediump float;
         varying vec2 vUv;
@@ -86,40 +99,48 @@ export const GradientShader: React.FC = () => {
         uniform vec2 uResolution;
         uniform float uMenMode;
 
-        // Matilda Brand Colors
-        // Pure Beige and Velvet Maroon Tone
+        // Soft organic procedural silk field
+        float field(vec2 p, float t) {
+          float n = 0.0;
+          n += sin(p.x * 1.35 + t * 0.65) * cos(p.y * 1.15 - t * 0.45);
+          n += 0.55 * cos(p.x * 2.1 - p.y * 1.4 + t * 0.52);
+          n += 0.35 * sin((p.x + p.y) * 1.7 - t * 0.38);
+          return n;
+        }
+
         void main() {
           vec2 uv = gl_FragCoord.xy / uResolution.xy;
-          float aspect = uResolution.x / uResolution.y;
-          vec2 p = uv;
-          p.x *= aspect;
+          float aspect = uResolution.x / max(1.0, uResolution.y);
+          vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
-          float t = uTime * 0.12;
+          float t = uTime * 0.055;
 
-          // Gentle organic harmonic wave fields
-          float w1 = sin(p.x * 1.5 + t * 0.9) * cos(p.y * 1.2 - t * 0.7);
-          float w2 = cos(p.y * 1.8 + t * 1.1) * sin(p.x * 1.0 - t * 0.5);
-          float w3 = sin((p.x + p.y) * 1.2 + t * 0.8);
+          float f1 = field(p * 1.1 + vec2(sin(t * 0.7) * 0.25, cos(t * 0.5) * 0.2), t);
+          float f2 = field(p * 0.9 - vec2(cos(t * 0.4) * 0.3, sin(t * 0.6) * 0.25), t * 0.85);
 
-          float blend1 = smoothstep(-0.5, 0.9, w1 + w3 * 0.4);
-          float blend2 = smoothstep(-0.6, 0.8, w2 - w1 * 0.3);
+          float silkWave = smoothstep(-0.8, 1.1, f1 * 0.75 + f2 * 0.45);
+          float crimsonPool = smoothstep(0.05, 1.15, f2 + sin(p.x * 1.1 - t * 0.3) * 0.35);
 
-          // Cohesive Beige & Maroon Palette
-          vec3 cBgWomen = vec3(0.898, 0.855, 0.796);      // #E5DACB natural warm antique beige
-          vec3 cMaroonWomen = vec3(0.431, 0.063, 0.145);  // #6E1025 deep velvet maroon
-          vec3 cSoftBeigeWomen = vec3(0.847, 0.796, 0.729); // #D8CBBA gentle deeper antique beige
+          // Women: Warm Ivory + Rose Silk + Diffused Deep Crimson Aura
+          vec3 wIvory = vec3(0.969, 0.945, 0.910);      // #F7F1E8
+          vec3 wParchment = vec3(0.933, 0.882, 0.824);  // #EEE1D2
+          vec3 wCrimson = vec3(0.557, 0.063, 0.145);    // #8E1025
+          vec3 wRoseMist = vec3(0.847, 0.678, 0.706);   // Soft silk rose transition
 
-          vec3 cBgMen = vec3(0.820, 0.788, 0.722);        // #D1C9B8 warm stone sand
-          vec3 cMaroonMen = vec3(0.329, 0.059, 0.114);    // #540F1D deep iron maroon
-          vec3 cSoftBeigeMen = vec3(0.761, 0.729, 0.655); // #C2BAA7 deeper muted stone sand
+          // Men: Warm Stone + Muted Parchment + Diffused Oxblood Aura
+          vec3 mStone = vec3(0.867, 0.839, 0.784);      // #DDD6C8
+          vec3 mDeepStone = vec3(0.796, 0.757, 0.686);  // #CBC1AF
+          vec3 mOxblood = vec3(0.420, 0.055, 0.118);    // #6B0E1E
+          vec3 mPlumMist = vec3(0.686, 0.588, 0.592);
 
-          vec3 cBg = mix(cBgWomen, cBgMen, uMenMode);
-          vec3 cMaroon = mix(cMaroonWomen, cMaroonMen, uMenMode);
-          vec3 cSoft = mix(cSoftBeigeWomen, cSoftBeigeMen, uMenMode);
+          vec3 base = mix(wIvory, mStone, uMenMode);
+          vec3 mid = mix(wParchment, mDeepStone, uMenMode);
+          vec3 mist = mix(wRoseMist, mPlumMist, uMenMode);
+          vec3 glow = mix(wCrimson, mOxblood, uMenMode);
 
-          // Subtle, atmospheric ambient gradients (no jarring bright spots)
-          vec3 col = mix(cBg, cSoft, blend2 * 0.28);
-          col = mix(col, cMaroon, blend1 * 0.16);
+          vec3 col = mix(base, mid, silkWave * 0.55);
+          col = mix(col, mist, smoothstep(0.25, 0.95, silkWave * crimsonPool) * 0.34);
+          col = mix(col, glow, pow(crimsonPool, 1.45) * 0.20);
 
           gl_FragColor = vec4(col, 1.0);
         }
@@ -131,32 +152,27 @@ export const GradientShader: React.FC = () => {
         gl!.shaderSource(shader, source);
         gl!.compileShader(shader);
         if (!gl!.getShaderParameter(shader, gl!.COMPILE_STATUS)) {
-          console.warn('Shader compile failed:', gl!.getShaderInfoLog(shader));
           gl!.deleteShader(shader);
           return null;
         }
         return shader;
       };
 
-      const vs = createShader(gl.VERTEX_SHADER, vsSource);
-      const fs = createShader(gl.FRAGMENT_SHADER, fsSource);
+      vs = createShader(gl.VERTEX_SHADER, vsSource);
+      fs = createShader(gl.FRAGMENT_SHADER, fsSource);
 
-      if (!vs || !fs) {
-        setIsSupported(false);
-      } else {
-        const program = gl.createProgram();
+      if (vs && fs) {
+        program = gl.createProgram();
         if (program) {
           gl.attachShader(program, vs);
           gl.attachShader(program, fs);
           gl.linkProgram(program);
 
-          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            console.warn('Program link failed:', gl.getProgramInfoLog(program));
-            setIsSupported(false);
-          } else {
+          if (gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            start2DFallback = false;
             gl.useProgram(program);
 
-            const positionBuffer = gl.createBuffer();
+            positionBuffer = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
             const vertices = new Float32Array([
               -1, -1,
@@ -164,7 +180,7 @@ export const GradientShader: React.FC = () => {
               -1,  1,
               -1,  1,
                1, -1,
-               1,  1
+               1,  1,
             ]);
             gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 
@@ -176,68 +192,76 @@ export const GradientShader: React.FC = () => {
             const uResLoc = gl.getUniformLocation(program, 'uResolution');
             const uMenModeLoc = gl.getUniformLocation(program, 'uMenMode');
 
-            let startTime = performance.now();
+            const startTime = performance.now();
 
-            const render = (time: number) => {
-              if (isVisible && gl) {
-                // Throttle to maximum 60fps
-                if (time - lastTime >= 15) {
-                  lastTime = time;
-                  const elapsed = (time - startTime) * 0.001;
-                  gl.uniform1f(uTimeLoc, elapsed);
-                  gl.uniform2f(uResLoc, canvas.width, canvas.height);
-                  gl.uniform1f(uMenModeLoc, collection === 'men' ? 1.0 : 0.0);
-                  gl.drawArrays(gl.TRIANGLES, 0, 6);
-                }
-              }
-              animId = requestAnimationFrame(render);
+            const drawFrame = (time: number) => {
+              if (!gl || gl.isContextLost()) return;
+              const elapsed = reducedMotion ? 2.5 : (time - startTime) * 0.001;
+              gl.uniform1f(uTimeLoc, elapsed);
+              gl.uniform2f(uResLoc, canvas.width, canvas.height);
+              gl.uniform1f(uMenModeLoc, collectionRef.current === 'men' ? 1.0 : 0.0);
+              gl.drawArrays(gl.TRIANGLES, 0, 6);
             };
 
-            animId = requestAnimationFrame(render);
+            drawFrame(startTime);
+
+            if (!reducedMotion) {
+              const render = (time: number) => {
+                if (isVisible && time - lastTime >= 50) {
+                  lastTime = time;
+                  drawFrame(time);
+                }
+                animId = requestAnimationFrame(render);
+              };
+              animId = requestAnimationFrame(render);
+            }
           }
         }
       }
-    } else {
-      // 2D Canvas Fallback
+    }
+
+    if (start2DFallback) {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         let t = 0;
-        const render2D = () => {
-          if (isVisible && ctx) {
-            t += 0.008;
-            const w = canvas.width;
-            const h = canvas.height;
-            ctx.clearRect(0, 0, w, h);
+        const draw2D = () => {
+          const w = canvas.width;
+          const h = canvas.height;
+          const isMen = collectionRef.current === 'men';
+          ctx.fillStyle = isMen ? '#DDD6C8' : '#F7F1E8';
+          ctx.fillRect(0, 0, w, h);
 
-            const isMen = collection === 'men';
-            const baseColor = isMen ? '#D1C9B8' : '#E5DACB';
-            const maroon = isMen ? 'rgba(84, 15, 29, 0.12)' : 'rgba(110, 16, 37, 0.10)';
-            const softBeige = isMen ? 'rgba(194, 186, 167, 0.22)' : 'rgba(216, 203, 186, 0.24)';
+          const x1 = w * (0.3 + 0.18 * Math.sin(t * 0.7));
+          const y1 = h * (0.32 + 0.16 * Math.cos(t * 0.5));
+          const g1 = ctx.createRadialGradient(x1, y1, 10, x1, y1, w * 0.58);
+          g1.addColorStop(0, isMen ? 'rgba(107, 14, 30, 0.22)' : 'rgba(142, 16, 37, 0.20)');
+          g1.addColorStop(0.55, isMen ? 'rgba(175, 150, 150, 0.14)' : 'rgba(216, 173, 180, 0.18)');
+          g1.addColorStop(1, 'transparent');
+          ctx.fillStyle = g1;
+          ctx.fillRect(0, 0, w, h);
 
-            ctx.fillStyle = baseColor;
-            ctx.fillRect(0, 0, w, h);
-
-            // Grad 1
-            const x1 = w * (0.3 + 0.2 * Math.sin(t));
-            const y1 = h * (0.3 + 0.2 * Math.cos(t * 0.8));
-            const g1 = ctx.createRadialGradient(x1, y1, 10, x1, y1, w * 0.6);
-            g1.addColorStop(0, maroon);
-            g1.addColorStop(1, 'transparent');
-            ctx.fillStyle = g1;
-            ctx.fillRect(0, 0, w, h);
-
-            // Grad 2
-            const x2 = w * (0.7 + 0.2 * Math.cos(t * 1.1));
-            const y2 = h * (0.7 + 0.15 * Math.sin(t * 0.9));
-            const g2 = ctx.createRadialGradient(x2, y2, 10, x2, y2, w * 0.55);
-            g2.addColorStop(0, softBeige);
-            g2.addColorStop(1, 'transparent');
-            ctx.fillStyle = g2;
-            ctx.fillRect(0, 0, w, h);
-          }
-          animId = requestAnimationFrame(render2D);
+          const x2 = w * (0.72 + 0.18 * Math.cos(t * 0.6));
+          const y2 = h * (0.68 + 0.16 * Math.sin(t * 0.45));
+          const g2 = ctx.createRadialGradient(x2, y2, 10, x2, y2, w * 0.6);
+          g2.addColorStop(0, isMen ? 'rgba(107, 14, 30, 0.16)' : 'rgba(142, 16, 37, 0.16)');
+          g2.addColorStop(1, 'transparent');
+          ctx.fillStyle = g2;
+          ctx.fillRect(0, 0, w, h);
         };
-        animId = requestAnimationFrame(render2D);
+
+        draw2D();
+
+        if (!reducedMotion) {
+          const render2D = (time: number) => {
+            if (isVisible && time - lastTime >= 60) {
+              lastTime = time;
+              t += 0.012;
+              draw2D();
+            }
+            animId = requestAnimationFrame(render2D);
+          };
+          animId = requestAnimationFrame(render2D);
+        }
       }
     }
 
@@ -246,15 +270,21 @@ export const GradientShader: React.FC = () => {
       observer.disconnect();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('resize', resize);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      if (gl) {
+        if (positionBuffer) gl.deleteBuffer(positionBuffer);
+        if (program) gl.deleteProgram(program);
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+      }
     };
-  }, [collection]);
+  }, []);
 
   return (
     <div className="absolute inset-0 w-full h-full pointer-events-none overflow-hidden select-none">
       <canvas
         ref={canvasRef}
-        className="w-full h-full pointer-events-none transform-gpu"
-        style={{ transform: 'translateZ(0)' }}
+        className="w-full h-full pointer-events-none transform-gpu scale-[1.14] blur-[44px] sm:blur-[58px]"
       />
     </div>
   );

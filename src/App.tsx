@@ -23,6 +23,8 @@ const SearchModal = lazy(() => import('./components/SearchModal').then(m => ({ d
 const ProductModal = lazy(() => import('./components/ProductModal').then(m => ({ default: m.ProductModal })));
 const SayHelloModal = lazy(() => import('./components/SayHelloModal').then(m => ({ default: m.SayHelloModal })));
 const CheckoutHandoff = lazy(() => import('./components/CheckoutHandoff').then(m => ({ default: m.CheckoutHandoff })));
+const WishlistDrawer = lazy(() => import('./components/WishlistDrawer').then(m => ({ default: m.WishlistDrawer })));
+const LookbookDrawer = lazy(() => import('./components/LookbookDrawer').then(m => ({ default: m.LookbookDrawer })));
 
 // Lazy load admin module
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then(m => ({ default: m.AdminLayout })));
@@ -43,7 +45,7 @@ const MemoizedFooter = React.memo(Footer);
 const MemoizedCartDrawer = React.memo(CartDrawer);
 
 const SuspenseFallback: React.FC = () => (
-  <div className="min-h-[40vh] flex items-center justify-center p-8 text-xs font-mono lowercase text-[var(--text-muted)] animate-pulse">
+  <div className="min-h-[40vh] flex items-center justify-center p-8 text-xs font-mono lowercase text-[var(--text-muted)]">
     loading...
   </div>
 );
@@ -206,6 +208,8 @@ const AppLayout: React.FC = () => {
         <Suspense fallback={null}>
           <SearchModal />
           <ProductModal />
+          <WishlistDrawer />
+          <LookbookDrawer />
           <CheckoutHandoff />
           <SayHelloModal />
         </Suspense>

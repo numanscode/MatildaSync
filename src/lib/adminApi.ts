@@ -20,15 +20,29 @@ export async function safeJson<T = any>(res: Response | null | undefined): Promi
 }
 
 export function getAdminToken(): string {
-  return localStorage.getItem('admin_token') || 'matilda_auth_ok';
+  if (typeof window === 'undefined') return '';
+  return localStorage.getItem('admin_token') || '';
 }
 
 export function getAdminAuthHeaders(): Record<string, string> {
   const token = getAdminToken();
-  return {
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`
   };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+function sanitizePostgrestVal(val: string): string {
+  return String(val || '').replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function handleUnauthorized(res: Response | null | undefined) {
+  if (res && res.status === 401 && typeof window !== 'undefined') {
+    localStorage.removeItem('admin_token');
+  }
 }
 
 // --- Orders API ---
@@ -44,6 +58,7 @@ export async function fetchAllOrders(): Promise<any[]> {
       headers: getAdminAuthHeaders(),
       credentials: 'include'
     }), 3500, null as any);
+    if (res) handleUnauthorized(res);
     if (res && res.ok) {
       const data = await safeJson(res);
       if (Array.isArray(data)) {
@@ -126,11 +141,14 @@ export async function updateOrderStatus(id: string, status: string, additionalDa
 
   // 2. Direct Supabase update
   try {
-    const client = getSupabase();
-    await client
-      .from('orders')
-      .update(updateData)
-      .or(`id.eq.${id},order_number.eq.${id}`);
+    const safeId = sanitizePostgrestVal(id);
+    if (safeId) {
+      const client = getSupabase();
+      await client
+        .from('orders')
+        .update(updateData)
+        .or(`id.eq.${safeId},order_number.eq.${safeId}`);
+    }
   } catch (sbErr) {
     console.warn('Supabase order update notice:', sbErr);
   }
@@ -170,11 +188,14 @@ export async function deleteAdminOrder(id: string): Promise<boolean> {
 
   // 2. Supabase delete
   try {
-    const client = getSupabase();
-    await client
-      .from('orders')
-      .delete()
-      .or(`id.eq.${id},order_number.eq.${id}`);
+    const safeId = sanitizePostgrestVal(id);
+    if (safeId) {
+      const client = getSupabase();
+      await client
+        .from('orders')
+        .delete()
+        .or(`id.eq.${safeId},order_number.eq.${safeId}`);
+    }
   } catch (sbErr) {
     console.warn('Supabase order delete notice:', sbErr);
   }
@@ -410,14 +431,17 @@ export async function uploadFileToStorage(file: File, folder: 'catalog' | 'proof
     uploadData.append('folder', folder);
 
     const token = getAdminToken();
+    const uploadHeaders: Record<string, string> = {};
+    if (token) {
+      uploadHeaders['Authorization'] = `Bearer ${token}`;
+    }
     const res = await fetch('/api/admin/upload', {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`
-      },
+      headers: uploadHeaders,
       credentials: 'include',
       body: uploadData
     });
+    handleUnauthorized(res);
 
     if (res.ok) {
       const data = await safeJson(res);
@@ -554,10 +578,14 @@ export async function deleteAdminProduct(id: string, slug?: string): Promise<boo
 
   // Direct Supabase delete
   try {
+    const safeId = sanitizePostgrestVal(id);
+    const safeSlug = slug ? sanitizePostgrestVal(slug) : '';
     const client = getSupabase();
-    await client.from('products').delete().or(`id.eq.${id},slug.eq.${id}`);
-    if (slug && slug !== id) {
-      await client.from('products').delete().eq('slug', slug);
+    if (safeId) {
+      await client.from('products').delete().or(`id.eq.${safeId},slug.eq.${safeId}`);
+    }
+    if (safeSlug && safeSlug !== safeId) {
+      await client.from('products').delete().eq('slug', safeSlug);
     }
   } catch (sbErr) {
     console.warn('Supabase product delete notice:', sbErr);
@@ -697,8 +725,15 @@ export async function deleteAdminCategory(id: string, slug?: string): Promise<bo
 
   // 2. Direct Supabase delete
   try {
-    const client = getSupabase();
-    await client.from('categories').delete().or(`id.eq.${id},slug.eq.${cleanSlug}`);
+    const safeId = sanitizePostgrestVal(id);
+    const safeSlug = sanitizePostgrestVal(cleanSlug);
+    if (safeId || safeSlug) {
+      const client = getSupabase();
+      const filters = [safeId ? `id.eq.${safeId}` : '', safeSlug ? `slug.eq.${safeSlug}` : ''].filter(Boolean).join(',');
+      if (filters) {
+        await client.from('categories').delete().or(filters);
+      }
+    }
   } catch (sbErr) {
     console.warn('Supabase category delete notice:', sbErr);
   }

@@ -14,7 +14,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { getLocalOrders, getOrderDetails } from '../lib/supabaseClient';
+import { getLocalOrders, getOrderDetails, saveOrderToLocalStorage } from '../lib/supabaseClient';
 
 interface OrderItemSummary {
   title: string;
@@ -100,6 +100,66 @@ export const OrderStatusPanel: React.FC = () => {
     return trimmed;
   };
 
+  const buildResultFromRecord = (record: any, fallbackCode: string): OrderStatusResult => {
+    const isCod =
+      record.utr_number?.toUpperCase().includes('COD') ||
+      (typeof record.items === 'object' && record.items?.payment_method === 'cod') ||
+      false;
+    const itemsList = Array.isArray(record.items)
+      ? record.items
+      : Array.isArray(record.items?.list)
+      ? record.items.list
+      : [];
+
+    let stg = 1;
+    let stgName = 'Order Received';
+    let stgDesc = 'Order registered in our system. Awaiting studio verification.';
+    if (record.status === 'rejected' || record.status === 'cancelled') {
+      stg = 0;
+      stgName = record.status === 'cancelled' ? 'Cancelled' : 'Rejected';
+      stgDesc = record.rejection_reason || 'Order was cancelled or could not be verified.';
+    } else if (record.status === 'delivered') {
+      stg = 5;
+      stgName = 'Delivered';
+      stgDesc = 'Package has been safely delivered.';
+    } else if (record.status === 'shipped' || record.tracking_number) {
+      stg = 4;
+      stgName = 'Dispatched / In Transit';
+      stgDesc = 'Package has been handed over to the courier and is currently in transit.';
+    } else if ((record.status as string) === 'paid' || (record.status as string) === 'verified') {
+      stg = 2;
+      stgName = 'Payment Verified';
+      stgDesc = 'Payment has been verified. Packaging at the studio.';
+    }
+
+    return {
+      order_number: record.order_number || fallbackCode,
+      id: record.id,
+      status: record.status || 'pending',
+      stage: stg,
+      stage_name: stgName,
+      stage_description: stgDesc,
+      rejection_reason: record.rejection_reason || null,
+      tracking_info: record.tracking_number || null,
+      tracking_number: record.tracking_number || null,
+      courier_name: record.courier_name || (record.tracking_number ? 'Delhivery Express' : null),
+      customer_name: record.customer_name || 'Valued Customer',
+      total_amount: record.total_amount || 0,
+      created_at: record.created_at || new Date().toISOString(),
+      shipped_at: record.shipped_at || null,
+      is_cod: isCod,
+      address: record.address || null,
+      items_count: itemsList.length > 0 ? itemsList.reduce((s: number, i: any) => s + (Number(i.quantity) || 1), 0) : 1,
+      items: itemsList.map((it: any) => ({
+        title: it.product?.title || it.title || 'Studio Piece',
+        quantity: it.quantity || 1,
+        variant: it.selectedVariant?.name || it.variant || null,
+        price: it.product?.price || it.price || 0,
+        image: it.product?.mainImage || it.image || null
+      }))
+    };
+  };
+
   const executeLookup = async (targetCode: string) => {
     const clean = normalizeQuery(targetCode);
     if (!clean) return;
@@ -107,83 +167,35 @@ export const OrderStatusPanel: React.FC = () => {
     setLoading(true);
     setError(null);
 
-    // 1. Instant match from LocalStorage (zero latency for current shopper)
+    const cleanDigits = clean.replace(/[^0-9]/g, '');
+    let localMatch: any = null;
     try {
       const locals = getLocalOrders();
-      const localMatch = locals.find(
+      localMatch = locals.find(
         (o: any) =>
           o.order_number?.toUpperCase() === clean.toUpperCase() ||
           o.id?.toUpperCase() === clean.toUpperCase() ||
-          o.phone?.replace(/[^0-9]/g, '').endsWith(clean.replace(/[^0-9]/g, ''))
-      );
-
-      if (localMatch) {
-        const isCod =
-          localMatch.utr_number?.toUpperCase().includes('COD') ||
-          (typeof localMatch.items === 'object' && localMatch.items?.payment_method === 'cod') ||
-          false;
-        const itemsList = Array.isArray(localMatch.items)
-          ? localMatch.items
-          : Array.isArray(localMatch.items?.list)
-          ? localMatch.items.list
-          : [];
-
-        let stg = 1;
-        let stgName = 'Order Received';
-        let stgDesc = 'Order registered in our system. Awaiting studio accountant payment verification.';
-        if (localMatch.status === 'delivered') {
-          stg = 5;
-          stgName = 'Delivered';
-          stgDesc = 'Package has been safely delivered to customer.';
-        } else if (localMatch.status === 'shipped' || localMatch.tracking_number) {
-          stg = 4;
-          stgName = 'Dispatched / In Transit';
-          stgDesc = 'Package is handed over to the courier and currently in transit to your destination.';
-        } else if ((localMatch.status as string) === 'paid' || (localMatch.status as string) === 'verified') {
-          stg = 2;
-          stgName = 'Payment Verified';
-          stgDesc = 'Payment has been successfully verified. Packaging at the studio.';
-        }
-
-        setOrderResult({
-          order_number: localMatch.order_number || clean,
-          id: localMatch.id,
-          status: localMatch.status || 'pending',
-          stage: stg,
-          stage_name: stgName,
-          stage_description: stgDesc,
-          rejection_reason: localMatch.rejection_reason || null,
-          tracking_info: localMatch.tracking_number || null,
-          tracking_number: localMatch.tracking_number || null,
-          courier_name: localMatch.courier_name || (localMatch.tracking_number ? 'Delhivery Express' : null),
-          customer_name: localMatch.customer_name || 'Valued Customer',
-          total_amount: localMatch.total_amount || 0,
-          created_at: localMatch.created_at || new Date().toISOString(),
-          shipped_at: (localMatch as any).shipped_at || null,
-          is_cod: isCod,
-          address: localMatch.address || null,
-          items_count: itemsList.length > 0 ? itemsList.reduce((s: number, i: any) => s + (Number(i.quantity) || 1), 0) : 1,
-          items: itemsList.map((it: any) => ({
-            title: it.product?.title || it.title || 'Studio Piece',
-            quantity: it.quantity || 1,
-            variant: it.selectedVariant?.name || it.variant || null,
-            price: it.product?.price || it.price || 0,
-            image: it.product?.mainImage || it.image || null
-          }))
-        });
-        setLoading(false);
-        return;
-      }
+          (cleanDigits.length >= 10 && o.phone?.replace(/[^0-9]/g, '').endsWith(cleanDigits.slice(-10)))
+      ) || null;
     } catch (e) {
       console.warn('Local check notice:', e);
     }
 
-    // 2. Query Server API (/api/orders/status)
+    // 1. Always query authoritative Server API (/api/orders/status) first for live status updates
     try {
       const res = await fetch(`/api/orders/status?order=${encodeURIComponent(clean)}`);
       if (res.ok) {
         const data = await res.json();
         setOrderResult(data);
+        if (localMatch && data?.status) {
+          saveOrderToLocalStorage({
+            ...localMatch,
+            status: data.status,
+            tracking_number: data.tracking_number ?? localMatch.tracking_number,
+            courier_name: data.courier_name ?? localMatch.courier_name,
+            rejection_reason: data.rejection_reason ?? localMatch.rejection_reason
+          });
+        }
         setLoading(false);
         return;
       }
@@ -191,63 +203,20 @@ export const OrderStatusPanel: React.FC = () => {
       console.warn('Server status lookup warning:', apiErr);
     }
 
-    // 3. Client-side Supabase direct fallback
+    // 2. Client-side Supabase direct fallback
     try {
       const sbOrder = await getOrderDetails(clean);
       if (sbOrder) {
-        const isCod =
-          sbOrder.utr_number?.toUpperCase().includes('COD') ||
-          (typeof sbOrder.items === 'object' && (sbOrder.items as any)?.payment_method === 'cod') ||
-          false;
-        const itemsList = Array.isArray(sbOrder.items)
-          ? sbOrder.items
-          : Array.isArray((sbOrder.items as any)?.list)
-          ? (sbOrder.items as any).list
-          : [];
-
-        let stg = 1;
-        let stgName = 'Order Received';
-        let stgDesc = 'Order registered in our system. Awaiting payment verification.';
-        if (sbOrder.status === 'delivered') {
-          stg = 5;
-          stgName = 'Delivered';
-          stgDesc = 'Delivered to your address.';
-        } else if (sbOrder.status === 'shipped' || sbOrder.tracking_number) {
-          stg = 4;
-          stgName = 'Dispatched / In Transit';
-          stgDesc = 'Handed over to courier and on its way.';
-        } else if (sbOrder.status === 'paid') {
-          stg = 2;
-          stgName = 'Payment Verified';
-          stgDesc = 'Payment confirmed by the studio.';
+        setOrderResult(buildResultFromRecord(sbOrder, clean));
+        if (localMatch && sbOrder.status) {
+          saveOrderToLocalStorage({
+            ...localMatch,
+            status: sbOrder.status,
+            tracking_number: sbOrder.tracking_number ?? localMatch.tracking_number,
+            courier_name: sbOrder.courier_name ?? localMatch.courier_name,
+            rejection_reason: sbOrder.rejection_reason ?? localMatch.rejection_reason
+          });
         }
-
-        setOrderResult({
-          order_number: sbOrder.order_number || clean,
-          id: sbOrder.id,
-          status: sbOrder.status || 'pending',
-          stage: stg,
-          stage_name: stgName,
-          stage_description: stgDesc,
-          rejection_reason: sbOrder.rejection_reason || null,
-          tracking_info: sbOrder.tracking_number || null,
-          tracking_number: sbOrder.tracking_number || null,
-          courier_name: sbOrder.courier_name || (sbOrder.tracking_number ? 'Delhivery Express' : null),
-          customer_name: sbOrder.customer_name || 'Valued Customer',
-          total_amount: sbOrder.total_amount || 0,
-          created_at: sbOrder.created_at || new Date().toISOString(),
-          shipped_at: (sbOrder as any).shipped_at || null,
-          is_cod: isCod,
-          address: sbOrder.address || null,
-          items_count: itemsList.length > 0 ? itemsList.reduce((s: number, i: any) => s + (Number(i.quantity) || 1), 0) : 1,
-          items: itemsList.map((it: any) => ({
-            title: it.product?.title || it.title || 'Studio Piece',
-            quantity: it.quantity || 1,
-            variant: it.selectedVariant?.name || it.variant || null,
-            price: it.product?.price || it.price || 0,
-            image: it.product?.mainImage || it.image || null
-          }))
-        });
         setLoading(false);
         return;
       }
@@ -255,8 +224,15 @@ export const OrderStatusPanel: React.FC = () => {
       console.warn('Supabase fallback lookup error:', sbErr);
     }
 
+    // 3. Offline LocalStorage fallback if server & cloud are unreachable
+    if (localMatch) {
+      setOrderResult(buildResultFromRecord(localMatch, clean));
+      setLoading(false);
+      return;
+    }
+
     // 4. Truly not found
-    setError(`No order found for "${clean}". Please verify your order number or phone number.`);
+    setError(`No order found for "${clean}". Please verify your order number or 10-digit phone number.`);
     setOrderResult(null);
     setLoading(false);
   };
@@ -473,7 +449,7 @@ export const OrderStatusPanel: React.FC = () => {
                   </div>
 
                   {/* 5-Stage Stepper */}
-                  {orderResult.status !== 'rejected' && (
+                  {orderResult.status !== 'rejected' && orderResult.status !== 'cancelled' && (
                     <div className="py-2">
                       <div className="relative flex items-center justify-between">
                         {/* Connecting line */}
@@ -514,10 +490,10 @@ export const OrderStatusPanel: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Rejection notice */}
-                  {orderResult.status === 'rejected' && (
+                  {/* Rejection / Cancellation notice */}
+                  {(orderResult.status === 'rejected' || orderResult.status === 'cancelled') && (
                     <div className="p-3 rounded-xl bg-[var(--border-maroon)]/10 border border-[var(--border-maroon)]/25 text-[var(--border-maroon)] text-xs font-medium">
-                      {orderResult.rejection_reason || 'Payment verification could not be confirmed.'}
+                      {orderResult.rejection_reason || 'Order was cancelled or payment verification could not be confirmed.'}
                     </div>
                   )}
 
@@ -561,7 +537,7 @@ export const OrderStatusPanel: React.FC = () => {
                     </div>
                     <div>
                       <span className="text-[var(--text-muted)] block uppercase">total</span>
-                      <span className="font-bold text-[var(--border-maroon)] block mt-0.5">
+                      <span className="font-bold text-[var(--border-maroon)] block mt-0.5 tabular-nums">
                         ₹{orderResult.total_amount.toLocaleString('en-IN')}
                       </span>
                     </div>

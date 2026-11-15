@@ -22,6 +22,8 @@ export interface Product {
   collection: 'women' | 'men' | 'both';
   category: string; // e.g., 'jewelry', 'ceramics', 'apparel', 'editorial', or custom category
   price: number;
+  original_price?: number;
+  tagline?: string;
   description: string;
   details: string[];
   mainImage: string;

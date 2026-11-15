@@ -1,5 +1,157 @@
 [
   {
+    "id": "ord-1789572361773-394",
+    "order_number": "MT-2975",
+    "customer_name": "Zikra nisar",
+    "phone": "7051227533",
+    "email": "",
+    "address": "Iqbal nagar sopore, Sopore, Jammu & Kashmir, Pincode: 193201",
+    "shipping_address": {},
+    "items": {
+      "list": [
+        {
+          "product": {
+            "id": "prod_1786873314488",
+            "slug": "prod_1786873314488",
+            "price": 29,
+            "title": "no piercing nose/earring",
+            "details": [
+              "no Piercing Required",
+              "comfortable Clip-On Fit",
+              "versatile Style"
+            ],
+            "category": "nose-rings",
+            "imageFit": "cover",
+            "material": "stainless steel",
+            "variants": [
+              {
+                "id": "v1",
+                "name": "silver ",
+                "stock": 10,
+                "inStock": true
+              },
+              {
+                "id": "v1786894467584",
+                "name": "golden",
+                "stock": 15,
+                "inStock": true
+              }
+            ],
+            "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888762098-qg3fj8.jpeg",
+            "collection": "both",
+            "isFeatured": false,
+            "description": "designed for effortless wear without the need for actual piercings, these clip-on pieces offer a comfortable and secure hold for all-day use. Featuring a sleek and modern aesthetic, they can be worn flexibly on both the ear and nose to add a chic, edgy accent to any outfit.",
+            "stock_count": 25,
+            "galleryImages": [
+              "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888789060-s0emyo.jpeg"
+            ],
+            "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788888776079-0ndc1.jpeg",
+            "hasVictorianFrame": false
+          },
+          "quantity": 1,
+          "selectedVariant": {
+            "id": "v1",
+            "name": "silver ",
+            "stock": 10,
+            "inStock": true
+          }
+        }
+      ],
+      "promo": null,
+      "payment_method": "upi"
+    },
+    "total_amount": 69,
+    "subtotal": 0,
+    "discount_amount": 0,
+    "shipping_fee": 0,
+    "payment_method": "upi",
+    "utr_number": "662523719832",
+    "screenshot_url": "",
+    "payment_screenshot": "",
+    "status": "rejected",
+    "fulfillment_status": "unfulfilled",
+    "courier_name": "",
+    "tracking_number": "",
+    "rejection_reason": "Customer Requested Cancellation",
+    "promo_code": "",
+    "created_at": "2026-09-16T15:26:01.765+00:00",
+    "updated_at": "2026-09-18T09:17:49.059+00:00",
+    "synced": true
+  },
+  {
+    "id": "ord-1789568226863-185",
+    "order_number": "MT-1560",
+    "customer_name": "Areeba",
+    "phone": "9596578437",
+    "email": "",
+    "address": "Baghe mehtab opposite railway track, Near naseem medical center, Srinagar, JAMMU AND KASHMIR, Pincode: 190019",
+    "shipping_address": {},
+    "items": {
+      "list": [
+        {
+          "product": {
+            "id": "prod_1786870408005",
+            "slug": "prod_1786870408005",
+            "price": 89,
+            "title": "maple leaf studs",
+            "details": [
+              "lightweight and comfortable for all-day wear",
+              "secure backing for reliable closure",
+              "versatile style for casual and seasonal outfits"
+            ],
+            "category": "studs",
+            "imageFit": "cover",
+            "material": "golden bakelite",
+            "variants": [
+              {
+                "id": "v1",
+                "name": "One Size",
+                "stock": 1,
+                "inStock": true
+              }
+            ],
+            "mainImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889566563-q1670o.jpeg",
+            "collection": "women",
+            "created_at": "2026-09-14T11:33:04.291+00:00",
+            "isFeatured": false,
+            "updated_at": "2026-09-14T11:33:04.291+00:00",
+            "description": "Maple leaf earrings are a charming and nature-inspired jewelry piece featuring the iconic, intricately detailed silhouette of a maple leaf. Capturing the rustic beauty of autumn, they add a warm, organic touch to any outfit, making them a stylish choice for everyday wear or seasonal accessorizing.",
+            "stock_count": 1,
+            "galleryImages": [],
+            "lifestyleImage": "https://utcumpugoogwsgafotlh.supabase.co/storage/v1/object/public/product-images/catalog/1788889582166-ot2leh.jpeg",
+            "hasVictorianFrame": false
+          },
+          "quantity": 1,
+          "selectedVariant": {
+            "id": "v1",
+            "name": "One Size",
+            "stock": 1,
+            "inStock": true
+          }
+        }
+      ],
+      "promo": null,
+      "payment_method": "cod"
+    },
+    "total_amount": 129,
+    "subtotal": 0,
+    "discount_amount": 0,
+    "shipping_fee": 0,
+    "payment_method": "upi",
+    "utr_number": "COD - Cash on Delivery",
+    "screenshot_url": "",
+    "payment_screenshot": "",
+    "status": "shipped",
+    "fulfillment_status": "unfulfilled",
+    "courier_name": "Delhivery Express",
+    "tracking_number": "MT-1560",
+    "rejection_reason": "",
+    "promo_code": "",
+    "created_at": "2026-09-16T14:17:06.862+00:00",
+    "updated_at": "2026-09-22T13:07:47.358+00:00",
+    "synced": true
+  },
+  {
     "id": "ord-1788532275844-879",
     "order_number": "MT-7788",
     "customer_name": "Priya Sharma",

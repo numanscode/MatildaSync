@@ -22,7 +22,7 @@ export const AdminLayout: React.FC = () => {
   const [authenticated, setAuthenticated] = useState<boolean | null>(() => {
     if (typeof window === 'undefined') return null;
     if (window.location.pathname === '/admin/login') return false;
-    return !!localStorage.getItem('admin_token');
+    return null;
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -31,14 +31,44 @@ export const AdminLayout: React.FC = () => {
       setAuthenticated(false);
       return;
     }
-    
-    const token = localStorage.getItem('admin_token');
-    if (token) {
-      setAuthenticated(true);
-    } else {
-      setAuthenticated(false);
-      navigate('/admin/login');
-    }
+
+    let cancelled = false;
+    const verifySession = async () => {
+      const token = localStorage.getItem('admin_token');
+      if (!token) {
+        if (!cancelled) {
+          setAuthenticated(false);
+          navigate('/admin/login', { replace: true });
+        }
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/admin/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include'
+        });
+        if (cancelled) return;
+        if (res.ok) {
+          setAuthenticated(true);
+        } else {
+          localStorage.removeItem('admin_token');
+          setAuthenticated(false);
+          navigate('/admin/login', { replace: true });
+        }
+      } catch {
+        if (!cancelled) {
+          localStorage.removeItem('admin_token');
+          setAuthenticated(false);
+          navigate('/admin/login', { replace: true });
+        }
+      }
+    };
+
+    verifySession();
+    return () => {
+      cancelled = true;
+    };
   }, [location.pathname, navigate]);
 
   // Close mobile menu on route change
@@ -154,7 +184,10 @@ export const AdminLayout: React.FC = () => {
                   </div>
                 </div>
                 <button 
-                  onClick={() => {
+                  onClick={async () => {
+                    try {
+                      await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'include' });
+                    } catch {}
                     localStorage.removeItem('admin_token');
                     setAuthenticated(false);
                     navigate('/admin/login');

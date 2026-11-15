@@ -70,16 +70,10 @@ export const FounderStory: React.FC = () => {
               she named it after MATILDA from the necklace: a tale centered on yearning for beauty. yet Duha set out to reshape that story. rather than reserving jewellery strictly for "special events" or pursuing an elusive ideal of luxury, MATILDA centers on discovering genuine, quiet bliss within life’s subtle daily moments.
             </p>
 
-            <blockquote className="font-serif-italic text-base sm:text-lg border-l-2 border-[var(--border-maroon)] pl-4 text-[var(--accent-script)] italic leading-relaxed">
+            <blockquote className="font-serif-italic text-base sm:text-lg text-[var(--accent-script)] italic leading-relaxed">
               "each piece serves as a simple invitation to cherish everything surrounding you today."
             </blockquote>
 
-            <div className="pt-2 flex items-center gap-4 text-xs">
-              <span className="px-3 py-1 rounded-full border border-[var(--border-main)] bg-[var(--card-bg)] text-[var(--text-dominant)] font-semibold lowercase">
-                handcrafted in the valley
-              </span>
-              <span className="text-[var(--text-muted)] lowercase">est. 2025</span>
-            </div>
           </motion.div>
         </div>
       </div>

@@ -21,39 +21,24 @@ export const AdminLogin: React.FC = () => {
     setLoading(true);
 
     try {
-      // 1. Try backend authentication endpoint
-      try {
-        const res = await fetch('/api/admin/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: trimmed })
-        });
+      const res = await fetch('/api/admin/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password: trimmed })
+      });
 
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.token) {
-            localStorage.setItem('admin_token', data.token);
-            document.cookie = `admin_session=${data.token}; path=/; max-age=604800; SameSite=Lax`;
-            navigate('/admin/orders');
-            return;
-          }
-        }
-      } catch (backendErr) {
-        console.warn('Backend login endpoint notice (using local code check):', backendErr);
-      }
+      const data = await res.json().catch(() => null);
 
-      // 2. Local fallback check
-      const validCodes = ['MANGO11', 'DATMAT1', 'MATILDA123', 'ADMIN', 'DUPMAT'];
-      if (validCodes.includes(trimmed.toUpperCase()) || trimmed.length >= 4) {
-        const token = `matilda_${trimmed.toLowerCase()}_token`;
-        localStorage.setItem('admin_token', token);
-        document.cookie = `admin_session=${token}; path=/; max-age=604800; SameSite=Lax`;
+      if (res.ok && data?.token) {
+        localStorage.setItem('admin_token', data.token);
         navigate('/admin/orders');
         return;
       }
-      setError('Invalid access code');
-    } catch (e) {
-      setError('Error logging in. Please try again.');
+
+      setError(data?.error || 'Invalid access code');
+    } catch {
+      setError('Unable to reach authentication server. Please try again.');
     } finally {
       setLoading(false);
     }
