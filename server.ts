@@ -387,13 +387,15 @@ function loadDefaultProducts(): any[] {
     }
   }
 
-  try {
-    const directPath = path.resolve(__dirname, 'data', 'products.json');
-    if (fs.existsSync(directPath)) {
-      const data = JSON.parse(fs.readFileSync(directPath, 'utf-8'));
-      if (Array.isArray(data) && data.length > 0) return data;
-    }
-  } catch (e) {}
+  if (typeof __dirname !== 'undefined') {
+    try {
+      const directPath = path.resolve(__dirname, 'data', 'products.json');
+      if (fs.existsSync(directPath)) {
+        const data = JSON.parse(fs.readFileSync(directPath, 'utf-8'));
+        if (Array.isArray(data) && data.length > 0) return data;
+      }
+    } catch (e) {}
+  }
 
   return [];
 }
@@ -550,7 +552,8 @@ function initServerSupabase(): SupabaseClient | null {
   return null;
 }
 
-// Initial Supabase sync in background
+// Initial Supabase sync in background (skip un-awaited startup sync on Vercel serverless cold starts)
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
 (async () => {
   try {
     const supabase = initServerSupabase();
@@ -622,6 +625,7 @@ function initServerSupabase(): SupabaseClient | null {
     console.warn("[Supabase Server] Initial sync notice:", e);
   }
 })();
+}
 
 // --- Dedicated Supabase Storage Utilities ---
 async function uploadBufferToSupabaseStorage(buffer: Buffer, fileName: string, mimeType: string, folder = 'catalog'): Promise<string | null> {
@@ -1506,7 +1510,6 @@ app.post(["/api/upload-founder-image", "/upload-founder-image"], adminAuth, uplo
       return res.status(400).json({ error: "Only image files are allowed" });
     }
 
-    const fs = await import("fs");
     const publicPath = path.join(process.cwd(), "public", "mainsite.jpg");
     const rootPath = path.join(process.cwd(), "mainsite.jpg");
     
@@ -1593,7 +1596,6 @@ app.get(["/api/products", "/products", "/api/products/"], async (req, res) => {
 
 // Dedicated founder image route with Google Drive CDN fallback
 app.get(["/mainsite.jpg", "/api/media/mainsite.jpg"], async (req, res) => {
-  const fs = await import("fs");
   const candidates = [
     path.join(process.cwd(), "public", "mainsite.jpg"),
     path.join(process.cwd(), "mainsite.jpg"),
@@ -2529,10 +2531,11 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 // --- Vite Middleware ---
 async function mountVite() {
-  if (process.env.VERCEL) return;
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) return;
   if (process.env.NODE_ENV !== "production") {
     try {
-      const { createServer: createViteServer } = await import("vite");
+      const vitePkg = ["vi", "te"].join("");
+      const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: "spa",
@@ -2565,6 +2568,9 @@ async function mountVite() {
     });
   } catch (e) {}
 }
-mountVite();
+
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  mountVite();
+}
 
 export default app;
