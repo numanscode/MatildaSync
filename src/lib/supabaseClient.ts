@@ -31,23 +31,46 @@ function getEnv(key: string): string {
   return '';
 }
 
-const DEAD_HOST = 'wagfmihahpdgoqgghpzf.supabase.co';
-const LIVE_SUPABASE_URL = 'https://utcumpugoogwsgafotlh.supabase.co';
-const LIVE_SUPABASE_KEY = 'sb_publishable_EzZ6EuXR-9_ZPf9G38Ou3Q_zGyUpOom';
+const LEGACY_HOSTS = ['wagfmihahpdgoqgghpzf.supabase.co', 'utcumpugoogwsgafotlh.supabase.co'];
+const LIVE_SUPABASE_URL = 'https://fhilzdbfjbsaljlzfjvj.supabase.co';
+const LIVE_SUPABASE_KEY = 'sb_publishable_8d6hPDm3qAXEvt4FgmW1uA_ANafGK1P';
 
 const rawEnvUrl = getEnv('VITE_SUPABASE_URL') || getEnv('SUPABASE_URL');
-const isDeadHost = !rawEnvUrl || rawEnvUrl.includes(DEAD_HOST);
+const isLegacyHost = !rawEnvUrl || LEGACY_HOSTS.some((host) => rawEnvUrl.includes(host));
 
-export const SUPABASE_URL = isDeadHost ? LIVE_SUPABASE_URL : rawEnvUrl;
+export const SUPABASE_URL = isLegacyHost ? LIVE_SUPABASE_URL : rawEnvUrl;
 
 const rawEnvKey =
   getEnv('VITE_SUPABASE_ANON_KEY') ||
   getEnv('SUPABASE_ANON_KEY') ||
   getEnv('SUPABASE_SERVICE_ROLE_KEY');
 
-export const SUPABASE_ANON_KEY = (isDeadHost || !rawEnvKey) ? LIVE_SUPABASE_KEY : rawEnvKey;
+export const SUPABASE_ANON_KEY = (isLegacyHost || !rawEnvKey) ? LIVE_SUPABASE_KEY : rawEnvKey;
 
-console.log("[Supabase Client] Initializing with project URL:", SUPABASE_URL);
+// Automatically purge stale browser caches when switching to a different Supabase project
+if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+  try {
+    const ACTIVE_PROJECT_KEY = 'matilda_active_supabase_url';
+    const prevProjectUrl = localStorage.getItem(ACTIVE_PROJECT_KEY);
+    if (prevProjectUrl !== SUPABASE_URL) {
+      const staleCacheKeys = [
+        'matilda_products',
+        'matilda_categories',
+        'matilda_local_orders',
+        'matilda_deleted_products',
+        'matilda_deleted_orders',
+        'matilda_deleted_categories',
+        'matilda_store_settings',
+        'matilda_promos',
+        'matilda_promos_initialized'
+      ];
+      staleCacheKeys.forEach((k) => {
+        try { localStorage.removeItem(k); } catch {}
+      });
+      localStorage.setItem(ACTIVE_PROJECT_KEY, SUPABASE_URL);
+    }
+  } catch {}
+}
 
 let supabaseInstance: SupabaseClient | null = null;
 

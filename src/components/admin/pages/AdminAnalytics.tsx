@@ -69,23 +69,25 @@ export const AdminAnalytics: React.FC = () => {
       }
 
       const isConnected = (serverData?.status === 'connected') || !!clientProbe?.connected;
-      const remoteProductCount = serverData?.diagnostics?.supabase_remote_products ?? clientProbe?.products_count ?? 38;
+      const rawRemoteCount = serverData?.diagnostics?.supabase_remote_products ?? clientProbe?.products_count;
+      const remoteProductCount = typeof rawRemoteCount === 'number' ? rawRemoteCount : 0;
 
       setDbStatus({
-        status: isConnected ? 'connected' : 'unconfigured',
+        status: isConnected ? 'connected' : (serverData?.status || 'unconfigured'),
         database: 'supabase',
-        supabase_url: serverData?.supabase_url || SUPABASE_URL || 'https://utcumpugoogwsgafotlh.supabase.co',
+        supabase_url: serverData?.supabase_url || SUPABASE_URL || 'https://fhilzdbfjbsaljlzfjvj.supabase.co',
         runtime: serverData?.runtime || 'node',
         diagnostics: {
           connected: isConnected,
           supabase_remote_products: remoteProductCount,
           products_count: serverData?.diagnostics?.products_count ?? remoteProductCount,
           orders_count: serverData?.diagnostics?.orders_count ?? orders.length,
-          categories_count: serverData?.diagnostics?.categories_count ?? 13
+          categories_count: serverData?.diagnostics?.categories_count ?? 0,
+          error: serverData?.diagnostics?.supabase_probe_error || null
         },
-        message: isConnected 
+        message: serverData?.message || (isConnected 
           ? "Supabase is fully configured and operational." 
-          : "Supabase is not connected. Please verify SUPABASE_URL and SUPABASE_ANON_KEY."
+          : "Supabase tables are not initialized yet or credentials need verification.")
       });
     } catch (e) {
       console.warn("Database status check error:", e);
@@ -432,7 +434,7 @@ export const AdminAnalytics: React.FC = () => {
                 )}
               </div>
               <p className="font-micro uppercase tracking-widest text-[9px] text-gray-500 mt-0.5">
-                Runtime: {dbStatus?.runtime || 'node'} · Database: {dbStatus?.supabase_url || 'https://utcumpugoogwsgafotlh.supabase.co'}
+                Runtime: {dbStatus?.runtime || 'node'} · Database: {dbStatus?.supabase_url || 'https://fhilzdbfjbsaljlzfjvj.supabase.co'}
               </p>
             </div>
           </div>
@@ -480,7 +482,7 @@ export const AdminAnalytics: React.FC = () => {
           <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100">
             <span className="text-gray-400 text-[10px] block uppercase">Products in Supabase</span>
             <span className="text-gray-900 font-bold">
-              {dbStatus?.diagnostics?.supabase_remote_products !== undefined ? `${dbStatus.diagnostics.supabase_remote_products} Products` : '38 Products'}
+              {dbStatus?.diagnostics?.supabase_remote_products !== undefined ? `${dbStatus.diagnostics.supabase_remote_products} Products` : '0 Products'}
             </span>
           </div>
           <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100">

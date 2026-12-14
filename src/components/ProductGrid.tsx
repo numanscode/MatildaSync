@@ -535,27 +535,31 @@ export const ProductGrid: React.FC = () => {
               <ShoppingBag className="w-6 h-6" />
             </div>
             <h3 className="text-2xl font-matilda font-normal lowercase text-[var(--text-dominant)] mb-2">
-              no pieces found
+              {products.length === 0 ? 'collection coming soon' : 'no pieces found'}
             </h3>
             <p className="text-xs sm:text-sm text-[var(--text-muted)] mb-6 leading-relaxed lowercase">
-              no pieces match your current filters in the {collection}&apos;s edit.
+              {products.length === 0
+                ? 'no products are currently published in the store database yet.'
+                : `no pieces match your current filters in the ${collection}'s edit.`}
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => setCollection(collection === 'women' ? 'men' : 'women')}
-                className="px-4 py-2 text-xs font-semibold lowercase rounded-full border border-[var(--border-main)] bg-[var(--card-bg)] hover:border-[var(--border-maroon)] text-[var(--text-dominant)] transition-colors cursor-pointer"
-              >
-                switch to {collection === 'women' ? "men's edit" : "women's edit"}
-              </button>
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="bg-[var(--border-maroon)] text-white px-6 py-2 rounded-full lowercase text-xs font-semibold hover:bg-[var(--velvet-noir)] transition-colors cursor-pointer"
-              >
-                reset all filters
-              </button>
-            </div>
+            {products.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setCollection(collection === 'women' ? 'men' : 'women')}
+                  className="px-4 py-2 text-xs font-semibold lowercase rounded-full border border-[var(--border-main)] bg-[var(--card-bg)] hover:border-[var(--border-maroon)] text-[var(--text-dominant)] transition-colors cursor-pointer"
+                >
+                  switch to {collection === 'women' ? "men's edit" : "women's edit"}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="bg-[var(--border-maroon)] text-white px-6 py-2 rounded-full lowercase text-xs font-semibold hover:bg-[var(--velvet-noir)] transition-colors cursor-pointer"
+                >
+                  reset all filters
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>

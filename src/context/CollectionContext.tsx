@@ -1,6 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { CollectionType, Product, ProductVariant, CartItem, CategoryOption } from '../types';
-import { PRODUCTS as DEFAULT_CATALOG } from '../data/products';
 import { 
   fetchPublicProducts, 
   fetchPublicCategories, 
@@ -85,18 +84,6 @@ interface CollectionContextType {
   isCheckoutHandoff: boolean;
   triggerCheckoutHandoff: () => void;
 }
-
-const DEFAULT_CATEGORIES: CategoryOption[] = [
-  { id: 'cat-studs', name: 'Studs', slug: 'studs', description: 'Handcrafted golden and silver studs.' },
-  { id: 'cat-hoops', name: 'Hoops', slug: 'hoops', description: 'Chic classic and statement hoops.' },
-  { id: 'cat-waist-chains', name: 'Waist Chains', slug: 'waist-chains', description: 'Adjustable statement waist and belly chains.' },
-  { id: 'cat-pendants', name: 'Pendants', slug: 'pendants', description: 'Detachable gothic, celestial, and keepsake pendants.' },
-  { id: 'cat-bracelets', name: 'Bracelets', slug: 'bracelets', description: 'Sterling silver and steel chainlink & floral bracelets.' },
-  { id: 'cat-nose-rings', name: 'Nose Rings', slug: 'nose-rings', description: 'No-piercing clip-on and traditional Marathi nose rings.' },
-  { id: 'cat-bangles', name: 'Bangles', slug: 'bangles', description: 'Hand-painted broad and slim glossy enamel bangles.' },
-  { id: 'cat-cuffs', name: 'Cuffs', slug: 'cuffs', description: 'Sculptural spiral, arm, and snail-inspired cuffs.' },
-  { id: 'cat-anklets', name: 'Anklets', slug: 'anklets', description: 'Delicate shimmering silver anklets.' }
-];
 
 function areProductListsEqual(a: Product[], b: Product[]): boolean {
   if (a.length !== b.length) return false;
@@ -189,35 +176,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     window.history.pushState({}, '', url.toString());
   };
   
-  // DAPMAT Catalogue & Categories Management State with instant resilient hydration
-  const [products, setProducts] = useState<Product[]>(() => {
-    try {
-      const saved = localStorage.getItem('matilda_products');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const hasDeadHost = parsed.some((p: any) =>
-            String(p?.mainImage || '').includes('wagfmihahpdgoqgghpzf.supabase.co')
-          );
-          if (!hasDeadHost) {
-            return parsed;
-          }
-          localStorage.removeItem('matilda_products');
-        }
-      }
-    } catch {}
-    return DEFAULT_CATALOG;
-  });
-  const [categories, setCategories] = useState<CategoryOption[]>(() => {
-    try {
-      const saved = localStorage.getItem('matilda_categories');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return DEFAULT_CATEGORIES;
-  });
+  // Live database-backed Catalogue & Categories state (no hardcoded dummy products)
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [isManagementOpen, setIsManagementOpen] = useState<boolean>(false);
 
   const isRefreshingRef = useRef(false);
@@ -237,64 +198,62 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       setIsLoading(true);
 
-      // 1. Fetch Products from backend API / Supabase
+      // 1. Fetch Products from backend API / Supabase (strictly reflect DB state, including empty [])
       const fetchedProds = await fetchPublicProducts(undefined, undefined, forceFresh);
-      if (Array.isArray(fetchedProds) && fetchedProds.length > 0) {
+      if (Array.isArray(fetchedProds)) {
         const activeProds = fetchedProds.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
-        if (activeProds.length > 0) {
-          const normalized = activeProds.map((p: any) => {
-            const variants = Array.isArray(p.variants) && p.variants.length > 0 ? p.variants.map((v: any, idx: number) => {
-              const stock = typeof v.stock === 'number'
-                ? v.stock
-                : (v.stock !== undefined ? Number(v.stock) || 0 : (v.inStock === false ? 0 : 10));
-              return {
-                id: v.id || `v${idx + 1}`,
-                name: v.name || v.size || 'One Size',
-                stock,
-                inStock: typeof v.inStock !== 'undefined' ? (stock > 0 && v.inStock) : stock > 0
-              };
-            }) : [{ id: 'v1', name: 'One Size', inStock: true, stock: 10 }];
-
-            const totalVariantStock = variants.reduce((sum: number, v: any) => sum + (v.stock || 0), 0);
-            const stock_count = (p.stock_count !== undefined && p.stock_count !== null && Number(p.stock_count) >= 0)
-              ? Number(p.stock_count)
-              : totalVariantStock;
-
+        const normalized = activeProds.map((p: any) => {
+          const variants = Array.isArray(p.variants) && p.variants.length > 0 ? p.variants.map((v: any, idx: number) => {
+            const stock = typeof v.stock === 'number'
+              ? v.stock
+              : (v.stock !== undefined ? Number(v.stock) || 0 : (v.inStock === false ? 0 : 10));
             return {
-              id: p.id,
-              slug: p.slug || p.id,
-              title: p.title || p.name,
-              collection: p.collection || (p.category === 'men' ? 'men' : 'women'),
-              category: p.category || 'general',
-              price: Number(p.price || 0),
-              original_price: p.original_price ? Number(p.original_price) : undefined,
-              tagline: p.tagline || undefined,
-              stock_count,
-              description: p.description || '',
-              details: Array.isArray(p.details) ? p.details : [],
-              mainImage: p.mainImage || p.image || p.image_url || '',
-              lifestyleImage: p.lifestyleImage || p.hover_image || p.hover_image_url || p.mainImage || '',
-              galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
-              imageFit: p.imageFit || 'cover',
-              isFeatured: !!p.isFeatured,
-              hasVictorianFrame: !!p.hasVictorianFrame,
-              variants,
-              material: p.material || '',
-              created_at: p.created_at,
-              updated_at: p.updated_at
+              id: v.id || `v${idx + 1}`,
+              name: v.name || v.size || 'One Size',
+              stock,
+              inStock: typeof v.inStock !== 'undefined' ? (stock > 0 && v.inStock) : stock > 0
             };
-          });
+          }) : [{ id: 'v1', name: 'One Size', inStock: true, stock: 10 }];
 
-          setProducts((prev) => {
-            if (areProductListsEqual(prev, normalized)) {
-              return prev;
-            }
-            try {
-              localStorage.setItem('matilda_products', JSON.stringify(normalized));
-            } catch {}
-            return normalized;
-          });
-        }
+          const totalVariantStock = variants.reduce((sum: number, v: any) => sum + (v.stock || 0), 0);
+          const stock_count = (p.stock_count !== undefined && p.stock_count !== null && Number(p.stock_count) >= 0)
+            ? Number(p.stock_count)
+            : totalVariantStock;
+
+          return {
+            id: p.id,
+            slug: p.slug || p.id,
+            title: p.title || p.name,
+            collection: p.collection || (p.category === 'men' ? 'men' : 'women'),
+            category: p.category || 'general',
+            price: Number(p.price || 0),
+            original_price: p.original_price ? Number(p.original_price) : undefined,
+            tagline: p.tagline || undefined,
+            stock_count,
+            description: p.description || '',
+            details: Array.isArray(p.details) ? p.details : [],
+            mainImage: p.mainImage || p.image || p.image_url || '',
+            lifestyleImage: p.lifestyleImage || p.hover_image || p.hover_image_url || p.mainImage || '',
+            galleryImages: Array.isArray(p.galleryImages) ? p.galleryImages : [],
+            imageFit: p.imageFit || 'cover',
+            isFeatured: !!p.isFeatured,
+            hasVictorianFrame: !!p.hasVictorianFrame,
+            variants,
+            material: p.material || '',
+            created_at: p.created_at,
+            updated_at: p.updated_at
+          };
+        });
+
+        setProducts((prev) => {
+          if (areProductListsEqual(prev, normalized)) {
+            return prev;
+          }
+          try {
+            localStorage.setItem('matilda_products', JSON.stringify(normalized));
+          } catch {}
+          return normalized;
+        });
       }
 
       // 2. Fetch Categories from backend / Supabase
@@ -564,11 +523,11 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     document.documentElement.setAttribute('data-collection', activeTheme);
   }, [collection, viewMode]);
 
-  // Preloader timeout and font load detection
+  // Safety cap for preloader if network takes unusually long
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsLoading(false);
-    }, 250);
+    }, 3500);
     return () => clearTimeout(timer);
   }, []);
 

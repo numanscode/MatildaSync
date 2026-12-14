@@ -444,15 +444,15 @@ export async function fetchPublicProducts(
   const rawList = await cachedQuery<any[]>(
     cacheKey,
     async () => {
-      // 1. Try server API with 5-minute SWR support & bounded pagination
+      // 1. Try server API (authoritative live Supabase query)
       try {
         const queryParams = new URLSearchParams({ limit: String(limit), offset: String(offset) });
         if (forceFresh) queryParams.set('fresh', 'true');
 
-        const res = await withTimeout(fetch(`/api/products?${queryParams.toString()}`), 3000, null as any);
+        const res = await withTimeout(fetch(`/api/products?${queryParams.toString()}`), 4000, null as any);
         if (res && res.ok) {
           const data = await safeJson(res);
-          if (Array.isArray(data) && data.length > 0) {
+          if (Array.isArray(data)) {
             try {
               if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(data));
             } catch {}
@@ -460,7 +460,7 @@ export async function fetchPublicProducts(
           }
         }
       } catch (e) {
-        console.warn('Public products server API notice (falling back):', e);
+        console.warn('Public products server API notice (falling back to direct Supabase):', e);
       }
 
       // 2. Direct Supabase fallback (explicit column selection + bounded pagination)
@@ -474,10 +474,10 @@ export async function fetchPublicProducts(
               .order('created_at', { ascending: false })
               .range(offset, offset + limit - 1)
           ),
-          3500,
+          4000,
           { data: null, error: new Error('Supabase timeout') } as any
         );
-        if (!error && Array.isArray(sbProds) && sbProds.length > 0) {
+        if (!error && Array.isArray(sbProds)) {
           const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
           try {
             if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(mapped));
@@ -488,20 +488,8 @@ export async function fetchPublicProducts(
         console.warn('Supabase public products fallback notice:', sbErr);
       }
 
-      // 3. Resilient LocalStorage fallback
-      try {
-        const local = localStorage.getItem('matilda_products');
-        if (local) {
-          const parsed = JSON.parse(local);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
-          }
-        }
-      } catch {}
-
-      // 4. Stale memory cache fallback
-      const stale = getStaleCachedQuery<any[]>(cacheKey);
-      return Array.isArray(stale) ? stale : [];
+      // Never serve stale/dummy products when database is unreachable or uninitialized
+      return [];
     },
     {
       staleTime: CACHE_TTL.STATIC_MS,
@@ -904,38 +892,22 @@ export async function fetchPublicCategories(forceFresh = false): Promise<any[]> 
           ]);
 
           if (!catsRes.error && Array.isArray(catsRes.data)) {
-            const initialized = Boolean(metaRes?.data?.value?.initialized);
             const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_slugs)
               ? new Set(metaRes.data.value.deleted_slugs.map((s: any) => String(s).toLowerCase()))
               : new Set<string>();
 
-            if (catsRes.data.length > 0 || initialized) {
-              cats = catsRes.data.filter((c: any) => {
-                const slug = String(c.slug || c.name || '').toLowerCase().trim();
-                const id = String(c.id || '').toLowerCase().trim();
-                return !remoteDeleted.has(slug) && !remoteDeleted.has(id) && !remoteDeleted.has(`cat-${slug}`);
-              });
-            }
+            cats = catsRes.data.filter((c: any) => {
+              const slug = String(c.slug || c.name || '').toLowerCase().trim();
+              const id = String(c.id || '').toLowerCase().trim();
+              return !remoteDeleted.has(slug) && !remoteDeleted.has(id) && !remoteDeleted.has(`cat-${slug}`);
+            });
           }
         } catch (e) {
           console.warn('Supabase categories fallback notice:', e);
         }
       }
 
-      // 3. LocalStorage fallback
-      if (cats === null) {
-        try {
-          const saved = localStorage.getItem('matilda_categories');
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed)) {
-              cats = parsed;
-            }
-          }
-        } catch (e) {}
-      }
-
-      const finalCats = cats !== null ? cats : DEFAULT_CLIENT_CATEGORIES;
+      const finalCats = Array.isArray(cats) ? cats : [];
 
       const normalized = finalCats.map((c: any, idx: number) => {
         const name = c.name || c.title || 'Category';
@@ -954,7 +926,7 @@ export async function fetchPublicCategories(forceFresh = false): Promise<any[]> 
 
       return normalized;
     },
-    { staleTime: CACHE_TTL.STATIC_MS, forceFresh }
+    { staleTime: CACHE_TTL.STATIC_MS, forceFresh, shouldCache: (val) => Array.isArray(val) && val.length > 0 }
   );
 }
 

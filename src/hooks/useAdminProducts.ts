@@ -10,16 +10,7 @@ function withTimeout<T>(promise: PromiseLike<T> | Promise<T> | any, ms = 3000, f
 }
 
 export const useAdminProducts = () => {
-  const [products, setProducts] = useState<any[]>(() => {
-    try {
-      const saved = localStorage.getItem('matilda_products');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
+  const [products, setProducts] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastFetched, setLastFetched] = useState<Date | null>(null);
@@ -62,20 +53,7 @@ export const useAdminProducts = () => {
         }
       }
 
-      // 3. LocalStorage fallback if nothing loaded yet
-      if (loadedProducts === null) {
-        try {
-          const saved = localStorage.getItem('matilda_products');
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed)) {
-              loadedProducts = parsed;
-            }
-          }
-        } catch {}
-      }
-
-      // If still null, empty list (no preset dummy data injected)
+      // If still null, empty list (strictly live database, no stale local or dummy data)
       if (!loadedProducts) {
         loadedProducts = [];
       }

@@ -256,8 +256,8 @@ function persistOrdersToDisk(orders: any[]) {
   }
 }
 
-// In-Memory Order Store with durable disk persistence across restarts & serverless invocations
-let inMemoryOrders: any[] = loadPersistedOrders();
+// In-Memory Order Store hydrated strictly from live Supabase database
+let inMemoryOrders: any[] = [];
 
 // --- Persistent Customers Blacklist Registry ---
 const CUSTOMERS_STORAGE_PATHS = [
@@ -287,7 +287,7 @@ function persistCustomersToDisk(customers: any[]) {
   }
 }
 
-let inMemoryCustomers: any[] = loadPersistedCustomers();
+let inMemoryCustomers: any[] = [];
 
 // --- Persistent Settings & Multi-Tier Storage ---
 const SETTINGS_STORAGE_PATHS = [
@@ -424,7 +424,7 @@ function persistPromosToDisk(promos: any[]) {
   }
 }
 
-let inMemoryPromos: any[] = loadPersistedPromos();
+let inMemoryPromos: any[] = [];
 
 // --- Persistent Categories & Multi-Tier Storage ---
 const DEFAULT_CATEGORIES = [
@@ -519,7 +519,7 @@ function isCategoryDeleted(c: any, deletedSet: Set<string> = deletedCategorySlug
   );
 }
 
-let inMemoryCategories: any[] = loadPersistedCategories().filter(c => !isCategoryDeleted(c));
+let inMemoryCategories: any[] = [];
 
 async function saveCategoriesMeta(supabase: SupabaseClient | null, initialized: boolean) {
   categoriesMeta = {
@@ -583,40 +583,10 @@ async function fetchAuthoritativeCategories(forceFresh = false): Promise<any[]> 
 
       if (!catsRes.error && Array.isArray(catsRes.data)) {
         lastCategoriesFetchTime = Date.now();
-        if (catsRes.data.length > 0) {
-          const filtered = catsRes.data.filter((c: any) => !isCategoryDeleted(c));
-          inMemoryCategories = filtered;
-          persistCategoriesToDisk(inMemoryCategories);
-          if (!categoriesMeta.initialized) {
-            await saveCategoriesMeta(supabase, true);
-          }
-          return filtered;
-        }
-
-        // Supabase categories table is empty
-        if (categoriesMeta.initialized) {
-          inMemoryCategories = [];
-          persistCategoriesToDisk([]);
-          return [];
-        }
-
-        // First-time seed into Supabase categories
-        const seedRows = DEFAULT_CATEGORIES
-          .filter(c => !isCategoryDeleted(c))
-          .map((c, idx) => ({
-            id: c.id,
-            name: c.name,
-            slug: c.slug,
-            description: c.description || '',
-            display_order: idx
-          }));
-        if (seedRows.length > 0) {
-          await supabase.from('categories').upsert(seedRows, { onConflict: 'id' });
-        }
-        await saveCategoriesMeta(supabase, true);
-        inMemoryCategories = seedRows;
+        const filtered = catsRes.data.filter((c: any) => !isCategoryDeleted(c));
+        inMemoryCategories = filtered;
         persistCategoriesToDisk(inMemoryCategories);
-        return seedRows;
+        return filtered;
       }
     } catch (e) {
       console.warn("Supabase authoritative categories fetch notice:", e);
@@ -705,20 +675,29 @@ function persistProductsToDisk(products: any[]) {
   }
 }
 
-const DEFAULT_PRODUCTS = loadDefaultProducts();
-let inMemoryProducts: any[] = [...DEFAULT_PRODUCTS].filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+let inMemoryProducts: any[] = [];
+let hasLoadedProductsFromSupabase = false;
 let lastProductsFetchTime = 0;
-const PRODUCTS_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute high-performance memory cache
+const PRODUCTS_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute high-performance memory cache when populated
+const EMPTY_PRODUCTS_CACHE_TTL_MS = 15 * 1000; // 15-second cache when empty so newly added products show immediately
 
 // Supabase Database Engine
-const SUPABASE_URL = process.env.SUPABASE_URL || 
-                     process.env.VITE_SUPABASE_URL || 
-                     'https://utcumpugoogwsgafotlh.supabase.co';
+const LEGACY_SUPABASE_HOSTS = ['wagfmihahpdgoqgghpzf.supabase.co', 'utcumpugoogwsgafotlh.supabase.co'];
+const LIVE_SUPABASE_URL = 'https://fhilzdbfjbsaljlzfjvj.supabase.co';
+const LIVE_SUPABASE_KEY = 'sb_publishable_8d6hPDm3qAXEvt4FgmW1uA_ANafGK1P';
 
-const SUPABASE_ANON_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || 
-                          process.env.SUPABASE_ANON_KEY || 
-                          process.env.VITE_SUPABASE_ANON_KEY || 
-                          'sb_publishable_EzZ6EuXR-9_ZPf9G38Ou3Q_zGyUpOom';
+const rawServerSupabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+const isLegacyServerHost = !rawServerSupabaseUrl || LEGACY_SUPABASE_HOSTS.some((host) => rawServerSupabaseUrl.includes(host));
+
+const SUPABASE_URL = isLegacyServerHost ? LIVE_SUPABASE_URL : rawServerSupabaseUrl;
+
+const rawServerSupabaseKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  '';
+
+const SUPABASE_ANON_KEY = (isLegacyServerHost || !rawServerSupabaseKey) ? LIVE_SUPABASE_KEY : rawServerSupabaseKey;
 
 let _serverSupabase: SupabaseClient | null = null;
 
@@ -855,23 +834,22 @@ if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
     if (supabase) {
       console.log("[Supabase Server] Starting initial background synchronization...");
       
-      // 1. Sync orders (explicit columns + bounded limit)
+      // 1. Sync orders (explicit columns + bounded limit, strictly authoritative)
       try {
-        const { data: sbOrders } = await withTimeoutServer(
+        const { data: sbOrders, error: ordErr } = await withTimeoutServer(
           supabase
             .from('orders')
             .select(SERVER_COLUMNS.ORDER_ADMIN)
             .order('created_at', { ascending: false })
             .limit(100),
           3500,
-          { data: null, error: null } as any
+          { data: null, error: { message: 'timeout' } } as any
         );
-        if (Array.isArray(sbOrders) && sbOrders.length > 0) {
+        if (!ordErr && Array.isArray(sbOrders)) {
           console.log(`[Supabase Server] Synchronized ${sbOrders.length} orders from Supabase.`);
-          const map = new Map<string, any>();
-          inMemoryOrders.forEach(o => map.set(o.order_number || o.id, o));
-          sbOrders.forEach((o: any) => map.set(o.order_number || o.id, o));
-          inMemoryOrders = Array.from(map.values()).sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+          inMemoryOrders = sbOrders
+            .filter((o: any) => !isOrderDeleted(o))
+            .sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
           lastAdminOrdersFetchTime = Date.now();
           persistOrdersToDisk(inMemoryOrders);
         }
@@ -887,32 +865,26 @@ if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
         console.warn("[Supabase Server] Categories sync notice:", e);
       }
 
-      // 3. Sync & Seed Products (explicit columns + bounded limit)
+      // 3. Sync products strictly from Supabase (never auto-seed legacy/dummy catalog)
       try {
-        const { data: sbProds } = await withTimeoutServer(
+        const { data: sbProds, error: prodErr } = await withTimeoutServer(
           supabase
             .from('products')
             .select(SERVER_COLUMNS.PRODUCT)
             .order('created_at', { ascending: false })
             .limit(200),
           3500,
-          { data: null, error: null } as any
+          { data: null, error: { message: 'timeout' } } as any
         );
-        if (Array.isArray(sbProds) && sbProds.length > 0) {
+        if (!prodErr && Array.isArray(sbProds)) {
           const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
           console.log(`[Supabase Server] Synchronized ${mapped.length} products from Supabase.`);
           inMemoryProducts = mapped.filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+          hasLoadedProductsFromSupabase = true;
           lastProductsFetchTime = Date.now();
           persistProductsToDisk(inMemoryProducts);
-        } else if (inMemoryProducts.length > 0) {
-          console.log(`[Supabase Server] Seeding ${inMemoryProducts.length} catalog products to Supabase...`);
-          try {
-            const mappedRows = inMemoryProducts.map(productToSupabaseRow).filter(Boolean);
-            await supabase.from('products').upsert(mappedRows, { onConflict: 'id' });
-            console.log("[Supabase Server] Products seeded successfully to Supabase table 'products'.");
-          } catch (upsertErr) {
-            console.warn("[Supabase Server] Product seed notice:", upsertErr);
-          }
+        } else if (prodErr) {
+          console.warn("[Supabase Server] Products table probe notice:", prodErr.message || prodErr);
         }
       } catch (e) {
         console.warn("[Supabase Server] Products sync notice:", e);
@@ -1000,37 +972,60 @@ app.get(["/api/health", "/health"], (req, res) => {
   });
 });
 
-// Diagnostics endpoint to verify Supabase connectivity (admin protected)
+// Diagnostics endpoint to verify Supabase connectivity & schema readiness (admin protected)
 app.get(["/api/admin/supabase-status", "/api/supabase/diagnostics", "/api/admin/firebase-status"], adminAuth, async (req, res) => {
   const supabase = initServerSupabase();
-  
-  let probeResults: any = {
-    connected: !!supabase,
-    products_count: inMemoryProducts.length,
-    orders_count: inMemoryOrders.length,
-    categories_count: inMemoryCategories.length
+  let schemaReady = false;
+  let probeError: string | null = null;
+
+  const probeResults: any = {
+    connected: false,
+    supabase_remote_products: 0,
+    products_count: 0,
+    orders_count: 0,
+    categories_count: 0
   };
 
   if (supabase) {
     try {
-      const { data, count, error } = await supabase.from('products').select('id', { count: 'exact', head: true });
-      probeResults.supabase_remote_products = error ? `error: ${error.message}` : (count ?? 'available');
+      const [prodRes, ordRes, catRes] = await Promise.all([
+        supabase.from('products').select('id', { count: 'exact', head: true }),
+        supabase.from('orders').select('id', { count: 'exact', head: true }),
+        supabase.from('categories').select('id', { count: 'exact', head: true })
+      ]);
+
+      if (prodRes.error) {
+        probeError = prodRes.error.message;
+      } else {
+        schemaReady = true;
+        probeResults.connected = true;
+        probeResults.supabase_remote_products = prodRes.count ?? 0;
+        probeResults.products_count = prodRes.count ?? 0;
+        probeResults.orders_count = ordRes.error ? 0 : (ordRes.count ?? 0);
+        probeResults.categories_count = catRes.error ? 0 : (catRes.count ?? 0);
+      }
     } catch (e: any) {
-      probeResults.supabase_probe_error = e?.message;
+      probeError = e?.message || "Failed to reach Supabase";
     }
+  } else {
+    probeError = "Supabase client is not configured.";
+  }
+
+  if (probeError) {
+    probeResults.supabase_probe_error = probeError;
   }
 
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.json({
-    status: supabase ? "connected" : "unconfigured",
+    status: schemaReady ? "connected" : "unconfigured",
     database: "supabase",
     supabase_url: SUPABASE_URL,
     has_anon_key: !!SUPABASE_ANON_KEY,
     runtime: process.env.VERCEL ? "vercel" : "node",
     diagnostics: probeResults,
-    message: supabase 
-      ? "Supabase is fully configured and operational." 
-      : "Supabase is not connected. Please verify SUPABASE_URL and SUPABASE_ANON_KEY."
+    message: schemaReady
+      ? "Supabase is fully configured and operational."
+      : `Supabase schema or connection issue: ${probeError || "Please run the schema SQL in Supabase SQL Editor."}`
   });
 });
 
@@ -1360,23 +1355,25 @@ app.post(["/api/checkout", "/checkout"], (req: any, res: any, next: any) => {
       return res.status(400).json({ error: "Your shopping bag is empty." });
     }
 
-    // Ensure inMemoryProducts has latest products when cache expired (important on serverless cold starts)
-    if (inMemoryProducts.length === 0 || Date.now() - lastProductsFetchTime > PRODUCTS_CACHE_TTL_MS) {
+    // Ensure inMemoryProducts has latest products from Supabase when cache expired
+    const checkoutTtl = inMemoryProducts.length > 0 ? PRODUCTS_CACHE_TTL_MS : EMPTY_PRODUCTS_CACHE_TTL_MS;
+    if (!hasLoadedProductsFromSupabase || Date.now() - lastProductsFetchTime > checkoutTtl) {
       try {
         const supabase = initServerSupabase();
         if (supabase) {
-          const { data: sbProds } = await withTimeoutServer(
+          const { data: sbProds, error: sbErr } = await withTimeoutServer(
             supabase
               .from('products')
               .select(SERVER_COLUMNS.PRODUCT)
               .order('created_at', { ascending: false })
               .limit(200),
-            2000,
-            { data: null, error: null } as any
+            2500,
+            { data: null, error: { message: 'timeout' } } as any
           );
-          if (Array.isArray(sbProds) && sbProds.length > 0) {
+          if (!sbErr && Array.isArray(sbProds)) {
             const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
             inMemoryProducts = mapped.filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+            hasLoadedProductsFromSupabase = true;
             lastProductsFetchTime = Date.now();
           }
         }
@@ -1980,42 +1977,51 @@ app.get(["/api/products", "/products", "/api/products/"], async (req, res) => {
     const limit = Math.min(Math.max(1, parseInt(String(req.query.limit || '150'), 10) || 150), 200);
     const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
 
-    // SWR Browser & Edge cache header: 5 min fresh, 10 min stale-while-revalidate
-    res.setHeader(
-      'Cache-Control',
-      forceFresh ? 'no-cache, no-store, must-revalidate' : 'public, max-age=300, stale-while-revalidate=600'
-    );
-
-    const isCacheFresh = !forceFresh && inMemoryProducts.length > 0 && (Date.now() - lastProductsFetchTime < PRODUCTS_CACHE_TTL_MS);
+    // SWR Browser & Edge cache header (no long cache when catalog is empty so new items appear quickly)
+    const activeTtl = inMemoryProducts.length > 0 ? PRODUCTS_CACHE_TTL_MS : EMPTY_PRODUCTS_CACHE_TTL_MS;
+    const isCacheFresh = !forceFresh && hasLoadedProductsFromSupabase && (Date.now() - lastProductsFetchTime < activeTtl);
 
     if (!isCacheFresh) {
       try {
         const supabase = initServerSupabase();
         if (supabase) {
-          const { data: sbProds } = await withTimeoutServer(
+          const { data: sbProds, error: sbErr } = await withTimeoutServer(
             supabase
               .from('products')
               .select(SERVER_COLUMNS.PRODUCT)
               .order('created_at', { ascending: false })
               .limit(200),
-            2000,
-            { data: null, error: null } as any
+            3000,
+            { data: null, error: { message: 'timeout' } } as any
           );
-          if (Array.isArray(sbProds) && sbProds.length > 0) {
+          if (!sbErr && Array.isArray(sbProds)) {
             const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
             inMemoryProducts = mapped.filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+            hasLoadedProductsFromSupabase = true;
             lastProductsFetchTime = Date.now();
             try {
               persistProductsToDisk(inMemoryProducts);
             } catch (e) {}
+          } else if (sbErr) {
+            console.warn("Supabase public products query notice:", sbErr.message || sbErr);
+            inMemoryProducts = [];
+            hasLoadedProductsFromSupabase = false;
           }
         }
       } catch (e) {
-        console.warn("Supabase public products fetch notice (using cache):", e);
+        console.warn("Supabase public products fetch notice:", e);
+        inMemoryProducts = [];
       }
     }
 
-    let productsList = inMemoryProducts.length > 0 ? [...inMemoryProducts] : loadDefaultProducts();
+    res.setHeader(
+      'Cache-Control',
+      forceFresh || inMemoryProducts.length === 0
+        ? 'no-cache, no-store, must-revalidate'
+        : 'public, max-age=300, stale-while-revalidate=600'
+    );
+
+    let productsList = [...inMemoryProducts];
 
     // Filter out deleted products
     productsList = productsList.filter(p => {
@@ -2045,7 +2051,7 @@ app.get(["/api/products", "/products", "/api/products/"], async (req, res) => {
     return res.json(productsList.slice(offset, offset + limit));
   } catch (err: any) {
     console.error("Public products route error:", err);
-    return res.json(inMemoryProducts.length > 0 ? inMemoryProducts : loadDefaultProducts());
+    return res.json([]);
   }
 });
 
@@ -2400,14 +2406,21 @@ app.post(["/api/admin/products/push-supabase", "/api/admin/products/push-firesto
       });
     }
     const mappedRows = inMemoryProducts.map(productToSupabaseRow).filter(Boolean);
+    if (mappedRows.length === 0) {
+      return res.json({
+        success: true,
+        message: "Database is already in sync (0 products in catalog).",
+        count: 0
+      });
+    }
     const { error } = await supabase.from('products').upsert(mappedRows, { onConflict: 'id' });
     if (error) {
       return res.status(500).json({ error: error.message });
     }
     res.json({ 
       success: true, 
-      message: `Successfully pushed ${inMemoryProducts.length} products to Supabase table 'products'.`,
-      count: inMemoryProducts.length 
+      message: `Successfully pushed ${mappedRows.length} products to Supabase table 'products'.`,
+      count: mappedRows.length 
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2419,33 +2432,39 @@ app.get(["/api/admin/products", "/admin/products"], adminAuth, async (req, res) 
     const forceFresh = req.query.fresh === 'true';
     const limit = Math.min(Math.max(1, parseInt(String(req.query.limit || '150'), 10) || 150), 200);
     const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
-    res.setHeader('Cache-Control', forceFresh ? 'no-cache, no-store, must-revalidate' : 'private, max-age=60');
+    res.setHeader('Cache-Control', forceFresh ? 'no-cache, no-store, must-revalidate' : 'private, max-age=30');
 
+    const activeTtl = inMemoryProducts.length > 0 ? PRODUCTS_CACHE_TTL_MS : EMPTY_PRODUCTS_CACHE_TTL_MS;
     const isCacheFresh =
       !forceFresh &&
-      inMemoryProducts.length > 0 &&
-      Date.now() - lastProductsFetchTime < PRODUCTS_CACHE_TTL_MS;
+      hasLoadedProductsFromSupabase &&
+      Date.now() - lastProductsFetchTime < activeTtl;
 
     if (!isCacheFresh) {
       try {
         const supabase = initServerSupabase();
         if (supabase) {
-          const { data: sbProds } = await withTimeoutServer(
+          const { data: sbProds, error: sbErr } = await withTimeoutServer(
             supabase
               .from('products')
               .select(SERVER_COLUMNS.PRODUCT)
               .order('created_at', { ascending: false })
               .limit(200),
-            2500,
-            { data: null, error: null } as any
+            3000,
+            { data: null, error: { message: 'timeout' } } as any
           );
-          if (Array.isArray(sbProds) && sbProds.length > 0) {
+          if (!sbErr && Array.isArray(sbProds)) {
             const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
             inMemoryProducts = mapped.filter(p => !deletedProductIds.has(p.id) && !deletedProductIds.has(p.slug));
+            hasLoadedProductsFromSupabase = true;
             lastProductsFetchTime = Date.now();
             try {
               persistProductsToDisk(inMemoryProducts);
             } catch (e) {}
+          } else if (sbErr) {
+            console.warn("Supabase admin products query notice:", sbErr.message || sbErr);
+            inMemoryProducts = [];
+            hasLoadedProductsFromSupabase = false;
           }
         }
       } catch (e) {
@@ -3035,22 +3054,9 @@ app.get(["/api/admin/customers", "/admin/customers"], adminAuth, async (req, res
     return digits.length >= 10 ? digits.slice(-10) : String(phone || '').trim();
   };
 
-  // 1. Seed from local persisted customer records
-  inMemoryCustomers.forEach(c => {
-    const key = normalizePhoneKey(c.phone);
-    if (!key) return;
-    custMap.set(key, {
-      name: c.name || 'Customer',
-      phone: c.phone || key,
-      total_spent: Number(c.total_spent || 0),
-      order_count: Number(c.order_count || 0),
-      is_blacklisted: Boolean(c.is_blacklisted),
-      last_order_at: c.last_order_at || null
-    });
-  });
-
   let supabaseCustomers: any[] = [];
   let supabaseOrders: any[] = [];
+  let fetchedFromSupabase = false;
 
   try {
     const supabase = initServerSupabase();
@@ -3069,14 +3075,34 @@ app.get(["/api/admin/customers", "/admin/customers"], adminAuth, async (req, res
       ]);
       if (!custRes.error && Array.isArray(custRes.data)) {
         supabaseCustomers = custRes.data;
+        fetchedFromSupabase = true;
       }
       if (!ordRes.error && Array.isArray(ordRes.data)) {
         supabaseOrders = ordRes.data;
+        fetchedFromSupabase = true;
       }
-      lastAdminCustomersFetchTime = Date.now();
+      if (fetchedFromSupabase) {
+        lastAdminCustomersFetchTime = Date.now();
+      }
     }
   } catch (e) {
     console.warn("Fetch admin customers notice:", e);
+  }
+
+  // 1. Seed from in-memory only if Supabase was unreachable
+  if (!fetchedFromSupabase) {
+    inMemoryCustomers.forEach(c => {
+      const key = normalizePhoneKey(c.phone);
+      if (!key) return;
+      custMap.set(key, {
+        name: c.name || 'Customer',
+        phone: c.phone || key,
+        total_spent: Number(c.total_spent || 0),
+        order_count: Number(c.order_count || 0),
+        is_blacklisted: Boolean(c.is_blacklisted),
+        last_order_at: c.last_order_at || null
+      });
+    });
   }
 
   // 2. Merge Supabase customers table rows (preserving blacklist flags)
@@ -3094,10 +3120,12 @@ app.get(["/api/admin/customers", "/admin/customers"], adminAuth, async (req, res
     });
   });
 
-  // 3. Reconcile real customer aggregates from all active orders
+  // 3. Reconcile real customer aggregates from active orders
   const orderAgg = new Map<string, { name: string; phone: string; total_spent: number; order_count: number; last_order_at: string | null }>();
   const mergedOrdersMap = new Map<string, any>();
-  inMemoryOrders.filter(o => !isOrderDeleted(o)).forEach(o => mergedOrdersMap.set(o.order_number || o.id, o));
+  if (!fetchedFromSupabase) {
+    inMemoryOrders.filter(o => !isOrderDeleted(o)).forEach(o => mergedOrdersMap.set(o.order_number || o.id, o));
+  }
   supabaseOrders.filter(o => !isOrderDeleted(o)).forEach(o => mergedOrdersMap.set(o.order_number || o.id, o));
 
   mergedOrdersMap.forEach((o: any) => {
@@ -3365,8 +3393,25 @@ app.put(["/api/admin/promos", "/admin/promos"], adminAuth, async (req, res) => {
 });
 
 app.get(["/api/admin/analytics", "/admin/analytics"], adminAuth, async (req, res) => {
-  // Use inMemoryOrders / persisted orders
-  const allOrders = inMemoryOrders.length > 0 ? inMemoryOrders : loadPersistedOrders();
+  // Always hydrate from Supabase if not yet fetched
+  if (lastAdminOrdersFetchTime === 0) {
+    try {
+      const supabase = initServerSupabase();
+      if (supabase) {
+        const { data: sbOrders, error: ordErr } = await supabase
+          .from('orders')
+          .select(SERVER_COLUMNS.ORDER_ADMIN)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!ordErr && Array.isArray(sbOrders)) {
+          inMemoryOrders = sbOrders.filter((o: any) => !isOrderDeleted(o));
+          lastAdminOrdersFetchTime = Date.now();
+        }
+      }
+    } catch {}
+  }
+
+  const allOrders = inMemoryOrders.filter((o: any) => !isOrderDeleted(o));
   const paidOrders = allOrders.filter(o => o.status === 'paid' || o.status === 'shipped' || o.status === 'delivered');
   
   const grossRevenue = paidOrders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
