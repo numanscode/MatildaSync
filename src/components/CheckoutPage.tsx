@@ -52,11 +52,11 @@ export const CheckoutPage: React.FC = () => {
   }, [isCartOpen, setIsCartOpen]);
 
   useEffect(() => {
-    const loadSettingsAndPromos = async () => {
+    const loadSettingsAndPromos = async (forceFresh = false) => {
       try {
         const [settingsObj, promosList] = await Promise.all([
-          fetchStoreSettings(),
-          fetchAdminPromos()
+          fetchStoreSettings(forceFresh),
+          fetchAdminPromos(forceFresh)
         ]);
         setSaleActive(settingsObj.sale_active);
         setSaleDiscountPercent(Number(settingsObj.sale_discount_percent) || 0);
@@ -77,19 +77,16 @@ export const CheckoutPage: React.FC = () => {
       }
     };
 
-    loadSettingsAndPromos();
+    loadSettingsAndPromos(false);
 
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'SETTINGS_UPDATED' || msg.type === 'PROMOS_UPDATED') {
-        loadSettingsAndPromos();
+        loadSettingsAndPromos(true);
       }
     });
-    const onFocus = () => loadSettingsAndPromos();
-    window.addEventListener('focus', onFocus);
 
     return () => {
       unsubscribe();
-      window.removeEventListener('focus', onFocus);
     };
   }, []);
 
@@ -639,6 +636,8 @@ export const CheckoutPage: React.FC = () => {
                   <img 
                     src={`https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(`upi://pay?pa=${upiConfig.upi_id}&pn=${encodeURIComponent(upiConfig.payee_name)}&am=${Math.round(finalTotal)}&cu=INR`)}`} 
                     alt="UPI QR Code"
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-[120px] h-[120px] rounded-xl" 
                   />

@@ -16,6 +16,12 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { SocialShareModal } from './SocialShareModal';
+import { OptimizedImage } from './OptimizedImage';
+import {
+  getOptimizedImageUrl,
+  getOriginalStorageUrl,
+  markImageTransformUnavailable,
+} from '../lib/imageOptimizer';
 
 export const ProductModal: React.FC = () => {
   const {
@@ -133,9 +139,21 @@ export const ProductModal: React.FC = () => {
                 <AnimatePresence mode="wait">
                   <motion.img
                     key={activeImageIndex}
-                    src={images[activeImageIndex] || selectedProduct.mainImage}
+                    src={getOptimizedImageUrl(images[activeImageIndex] || selectedProduct.mainImage, {
+                      width: 900,
+                      quality: 80,
+                    })}
                     alt={`${selectedProduct.title} - Image ${activeImageIndex + 1}`}
+                    decoding="async"
                     referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const imgEl = e.currentTarget;
+                      const fallback = getOriginalStorageUrl(imgEl.src);
+                      if (fallback && fallback !== imgEl.src) {
+                        markImageTransformUnavailable();
+                        imgEl.src = fallback;
+                      }
+                    }}
                     initial={{ opacity: 0.4, scale: 0.98 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0.4, scale: 1.02 }}
@@ -450,10 +468,11 @@ export const ProductModal: React.FC = () => {
                 >
                   <X className="w-5 h-5" />
                 </button>
-                <img
+                <OptimizedImage
                   src={images[activeImageIndex] || selectedProduct.mainImage}
                   alt={selectedProduct.title}
-                  referrerPolicy="no-referrer"
+                  width={1600}
+                  quality={85}
                   className="max-w-full max-h-full object-contain cursor-zoom-out"
                 />
               </motion.div>

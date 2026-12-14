@@ -829,7 +829,9 @@ const ProductCard: React.FC<ProductCardProps> = memo(({ product, index, onOpenMo
             alt={product.title}
             lifestyleSrc={product.lifestyleImage}
             isHovered={isHovered}
-            priority={index < 4}
+            priority={index < 2}
+            width={480}
+            quality={75}
             className="w-full h-full"
           />
 

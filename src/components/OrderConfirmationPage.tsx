@@ -16,10 +16,12 @@ import {
   Banknote,
   Search,
   MessageCircle,
-  Sparkles
+  Sparkles,
+  RefreshCw
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { getOrderDetails } from '../lib/supabaseClient';
+import { OptimizedImage } from './OptimizedImage';
 
 interface OrderItem {
   product: {
@@ -72,13 +74,104 @@ export const OrderConfirmationPage: React.FC = () => {
   const [copiedOrder, setCopiedOrder] = useState(false);
   const [copiedTracking, setCopiedTracking] = useState(false);
   const [showSearchBox, setShowSearchBox] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Auto-scroll to top on mount
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [rawOrderNum]);
 
-  // Fetch full order data
+  const fetchOrderDetails = React.useCallback(async (forceFresh = false) => {
+    if (!rawOrderNum) return;
+    if (forceFresh) setRefreshing(true);
+    try {
+      let foundLocally: any = null;
+      try {
+        const localStr = localStorage.getItem('matilda_local_orders');
+        if (localStr) {
+          const localArr = JSON.parse(localStr);
+          foundLocally = Array.isArray(localArr)
+            ? localArr.find(
+                (o: any) =>
+                  o.order_number?.toUpperCase() === rawOrderNum.toUpperCase() ||
+                  o.id?.toUpperCase() === rawOrderNum.toUpperCase()
+              )
+            : null;
+        }
+      } catch (e) {
+        console.warn("LocalStorage lookup notice:", e);
+      }
+
+      // 1. Fetch authoritative live order state from Backend API / Cloud (deduplicated + cached unless forced)
+      try {
+        const orderData = await getOrderDetails(rawOrderNum, forceFresh);
+        if (orderData) {
+          const mergedOrder: OrderDetails = foundLocally
+            ? {
+                ...foundLocally,
+                ...orderData,
+                // Keep unmasked address/phone/utr from shopper's own browser when available
+                address: foundLocally.address || orderData.address,
+                phone: foundLocally.phone || orderData.phone,
+                utr_number: foundLocally.utr_number || orderData.utr_number,
+              }
+            : (orderData as OrderDetails);
+          setOrder(mergedOrder);
+          setError(null);
+          setLoading(false);
+          return;
+        }
+      } catch (e) {
+        console.warn("Live order lookup notice:", e);
+      }
+
+      // 2. Offline LocalStorage fallback
+      if (foundLocally) {
+        setOrder(foundLocally);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+
+      // 3. Check location.state
+      if (location.state && (location.state as any).orderNumber === rawOrderNum) {
+        const st = location.state as any;
+        setOrder({
+          order_number: st.orderNumber,
+          customer_name: st.customerName || 'Customer',
+          phone: st.phone || '',
+          address: `${st.address || ''}${st.pincode ? `, Pincode: ${st.pincode}` : ''}`,
+          items: st.items || [],
+          total_amount: st.total || 0,
+          utr_number: st.paymentMethod === 'cod' ? 'COD - Cash on Delivery' : st.utr,
+          status: 'pending',
+          created_at: new Date().toISOString()
+        });
+        setError(null);
+        setLoading(false);
+        return;
+      }
+
+      setOrder((prev) => {
+        if (!prev) {
+          setError(`Order "${rawOrderNum}" could not be found. Please double-check your order number.`);
+        }
+        return prev;
+      });
+    } catch {
+      setOrder((prev) => {
+        if (!prev) {
+          setError(`Order "${rawOrderNum}" could not be found. Please double-check your order number.`);
+        }
+        return prev;
+      });
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [rawOrderNum, location.state]);
+
+  // Fetch full order data on mount / order number change (on-demand refresh replaces 10s polling)
   useEffect(() => {
     if (!rawOrderNum) {
       // Check if user has any orders cached locally in this browser
@@ -99,98 +192,8 @@ export const OrderConfirmationPage: React.FC = () => {
       return;
     }
 
-    let isMounted = true;
-
-    const fetchOrderDetails = async () => {
-      try {
-        let foundLocally: any = null;
-        try {
-          const localStr = localStorage.getItem('matilda_local_orders');
-          if (localStr) {
-            const localArr = JSON.parse(localStr);
-            foundLocally = Array.isArray(localArr)
-              ? localArr.find(
-                  (o: any) =>
-                    o.order_number?.toUpperCase() === rawOrderNum.toUpperCase() ||
-                    o.id?.toUpperCase() === rawOrderNum.toUpperCase()
-                )
-              : null;
-          }
-        } catch (e) {
-          console.warn("LocalStorage lookup notice:", e);
-        }
-
-        // 1. Fetch authoritative live order state from Backend API / Cloud
-        try {
-          const orderData = await getOrderDetails(rawOrderNum);
-          if (orderData && isMounted) {
-            const mergedOrder: OrderDetails = foundLocally
-              ? {
-                  ...foundLocally,
-                  ...orderData,
-                  // Keep unmasked address/phone/utr from shopper's own browser when available
-                  address: foundLocally.address || orderData.address,
-                  phone: foundLocally.phone || orderData.phone,
-                  utr_number: foundLocally.utr_number || orderData.utr_number,
-                }
-              : (orderData as OrderDetails);
-            setOrder(mergedOrder);
-            setError(null);
-            setLoading(false);
-            return;
-          }
-        } catch (e) {
-          console.warn("Live order lookup notice:", e);
-        }
-
-        // 2. Offline LocalStorage fallback
-        if (foundLocally && isMounted) {
-          setOrder(foundLocally);
-          setError(null);
-          setLoading(false);
-          return;
-        }
-
-        // 3. Check location.state
-        if (location.state && (location.state as any).orderNumber === rawOrderNum) {
-          const st = location.state as any;
-          if (isMounted) {
-            setOrder({
-              order_number: st.orderNumber,
-              customer_name: st.customerName || 'Customer',
-              phone: st.phone || '',
-              address: `${st.address || ''}${st.pincode ? `, Pincode: ${st.pincode}` : ''}`,
-              items: st.items || [],
-              total_amount: st.total || 0,
-              utr_number: st.paymentMethod === 'cod' ? 'COD - Cash on Delivery' : st.utr,
-              status: 'pending',
-              created_at: new Date().toISOString()
-            });
-            setError(null);
-            setLoading(false);
-          }
-          return;
-        }
-
-        if (!order && isMounted) {
-          setError(`Order "${rawOrderNum}" could not be found. Please double-check your order number.`);
-        }
-      } catch (err: any) {
-        if (isMounted && !order) {
-          setError(`Order "${rawOrderNum}" could not be found. Please double-check your order number.`);
-        }
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    };
-
-    fetchOrderDetails();
-    const interval = setInterval(fetchOrderDetails, 10000);
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-    };
-  }, [rawOrderNum, location.state]);
+    fetchOrderDetails(false);
+  }, [rawOrderNum, fetchOrderDetails, navigate]);
 
   const handleCopyOrderNumber = () => {
     if (!order?.order_number) return;
@@ -389,13 +392,25 @@ export const OrderConfirmationPage: React.FC = () => {
           <span>back to store</span>
         </button>
 
-        <button
-          onClick={() => setShowSearchBox(!showSearchBox)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--card-bg)] border border-[var(--border-main)] hover:border-[var(--border-maroon)] text-xs font-medium text-[var(--text-dominant)] transition-all shadow-2xs shrink-0"
-        >
-          <Search className="w-3.5 h-3.5 text-[var(--border-maroon)]" />
-          <span className="font-sans">track another</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => fetchOrderDetails(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--card-bg)] border border-[var(--border-main)] hover:border-[var(--border-maroon)] text-xs font-medium text-[var(--text-dominant)] transition-all shadow-2xs shrink-0 disabled:opacity-50"
+            title="Refresh order status"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[var(--border-maroon)] ${refreshing ? 'animate-spin' : ''}`} />
+            <span className="font-sans">refresh</span>
+          </button>
+
+          <button
+            onClick={() => setShowSearchBox(!showSearchBox)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--card-bg)] border border-[var(--border-main)] hover:border-[var(--border-maroon)] text-xs font-medium text-[var(--text-dominant)] transition-all shadow-2xs shrink-0"
+          >
+            <Search className="w-3.5 h-3.5 text-[var(--border-maroon)]" />
+            <span className="font-sans">track another</span>
+          </button>
+        </div>
       </div>
 
       {/* Quick Track Drawer/Search Popover */}
@@ -610,10 +625,11 @@ export const OrderConfirmationPage: React.FC = () => {
                     <div key={idx} className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3 min-w-0">
                         {imageSrc ? (
-                          <img
+                          <OptimizedImage
                             src={imageSrc}
                             alt={item.product?.title || 'Product'}
-                            referrerPolicy="no-referrer"
+                            width={140}
+                            quality={75}
                             className="w-12 h-12 rounded-xl object-cover border border-[var(--border-main)]/30 bg-white shrink-0"
                           />
                         ) : (

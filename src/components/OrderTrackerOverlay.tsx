@@ -8,62 +8,54 @@ export const OrderTrackerOverlay: React.FC = () => {
   const [statusData, setStatusData] = useState<{ status: string; tracking_info?: string; rejection_reason?: string; is_cod?: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
+  const fetchStatus = React.useCallback(async (forceFresh = false) => {
     if (!orderNumber) return;
+    setLoading(true);
+    try {
+      // 1. Check Supabase Database & Backend API (cached unless forceFresh)
+      const order = await getOrderDetails(orderNumber, forceFresh);
+      if (order) {
+        const isCod = order.utr_number?.toUpperCase().includes('COD');
+        setStatusData({
+          status: order.status || 'pending',
+          tracking_info: order.tracking_number ? `${order.courier_name || 'Delhivery'}: ${order.tracking_number}` : undefined,
+          rejection_reason: order.rejection_reason,
+          is_cod: isCod
+        });
+        setLoading(false);
+        return;
+      }
 
-    const fetchStatus = async () => {
-      setLoading(true);
-      try {
-        // 1. Check Supabase Database & Backend API
-        const order = await getOrderDetails(orderNumber);
-        if (order) {
-          const isCod = order.utr_number?.toUpperCase().includes('COD');
+      // 2. Check local storage
+      const localStr = localStorage.getItem('matilda_local_orders');
+      if (localStr) {
+        const localArr = JSON.parse(localStr);
+        const found = Array.isArray(localArr) ? localArr.find((o: any) => o.order_number === orderNumber) : null;
+        if (found) {
+          const isCod = found.utr_number?.toUpperCase().includes('COD');
           setStatusData({
-            status: order.status || 'pending',
-            tracking_info: order.tracking_number ? `${order.courier_name || 'Delhivery'}: ${order.tracking_number}` : undefined,
-            rejection_reason: order.rejection_reason,
+            status: found.status || 'pending',
+            rejection_reason: found.rejection_reason,
             is_cod: isCod
           });
           setLoading(false);
           return;
         }
-
-        // 2. Check local storage
-        const localStr = localStorage.getItem('matilda_local_orders');
-        if (localStr) {
-          const localArr = JSON.parse(localStr);
-          const found = Array.isArray(localArr) ? localArr.find((o: any) => o.order_number === orderNumber) : null;
-          if (found) {
-            const isCod = found.utr_number?.toUpperCase().includes('COD');
-            setStatusData({
-              status: found.status || 'pending',
-              rejection_reason: found.rejection_reason,
-              is_cod: isCod
-            });
-            setLoading(false);
-            return;
-          }
-        }
-
-        // Default fallback if not found
-        if (!statusData) {
-          setStatusData({
-            status: 'pending',
-            is_cod: false
-          });
-        }
-      } catch (err) {
-        console.error('Failed to fetch status', err);
-      } finally {
-        setLoading(false);
       }
-    };
 
-    fetchStatus();
-    // Poll every 10 seconds
-    const interval = setInterval(fetchStatus, 10000);
-    return () => clearInterval(interval);
+      // Default fallback if not found
+      setStatusData((prev) => prev || { status: 'pending', is_cod: false });
+    } catch (err) {
+      console.error('Failed to fetch status', err);
+    } finally {
+      setLoading(false);
+    }
   }, [orderNumber]);
+
+  useEffect(() => {
+    if (!orderNumber) return;
+    fetchStatus(false);
+  }, [orderNumber, fetchStatus]);
 
   if (!orderNumber) return null;
 
@@ -74,9 +66,18 @@ export const OrderTrackerOverlay: React.FC = () => {
           <h3 className="text-xs font-micro uppercase tracking-widest text-[var(--text-secondary)] mb-1">Order Tracker</h3>
           <p className="text-lg font-display font-bold">{orderNumber}</p>
         </div>
-        <button onClick={() => { searchParams.delete('order'); setSearchParams(searchParams); }} className="text-xs font-micro uppercase tracking-widest border border-[var(--border-main)] px-3 py-1 rounded-full hover:bg-[var(--text-primary)] hover:text-[var(--bg-primary)] transition-colors">
-          Close
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => fetchStatus(true)}
+            disabled={loading}
+            className="text-xs font-micro uppercase tracking-widest border border-[var(--border-main)] px-3 py-1 rounded-full hover:bg-[var(--text-primary)] hover:text-[var(--bg-primary)] transition-colors disabled:opacity-50"
+          >
+            {loading ? '...' : 'Refresh'}
+          </button>
+          <button onClick={() => { searchParams.delete('order'); setSearchParams(searchParams); }} className="text-xs font-micro uppercase tracking-widest border border-[var(--border-main)] px-3 py-1 rounded-full hover:bg-[var(--text-primary)] hover:text-[var(--bg-primary)] transition-colors">
+            Close
+          </button>
+        </div>
       </div>
 
       <div className="pt-4 border-t border-[var(--border-main)]">

@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useCollection } from '../context/CollectionContext';
 import { X, ShoppingBag, ArrowRight, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { OptimizedImage } from './OptimizedImage';
 
 const MAX_BAG_ORDER_AMOUNT = 2000;
 
@@ -86,10 +87,11 @@ export const CartDrawer: React.FC = () => {
                       className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--card-bg)] border border-[var(--border-main)]/40 p-3.5 shadow-2xs"
                     >
                       <div className="w-16 h-16 aspect-square rounded-xl overflow-hidden bg-[var(--card-inner)] shrink-0">
-                        <img
+                        <OptimizedImage
                           src={item.product.mainImage}
                           alt={item.product.title}
-                          referrerPolicy="no-referrer"
+                          width={160}
+                          quality={75}
                           className="w-full h-full aspect-square object-cover"
                         />
                       </div>

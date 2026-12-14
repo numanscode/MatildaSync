@@ -31,10 +31,10 @@ export const AdminDiscounts: React.FC = () => {
     is_active: true
   });
 
-  const fetchPromos = useCallback(async () => {
+  const fetchPromos = useCallback(async (forceFresh = false) => {
     setLoading(true);
     try {
-      const data = await fetchAdminPromos();
+      const data = await fetchAdminPromos(forceFresh);
       setPromos(Array.isArray(data) ? data : []);
     } catch (e: any) {
       console.warn("Fetch promos notice:", e);
@@ -45,10 +45,10 @@ export const AdminDiscounts: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchPromos();
+    fetchPromos(false);
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'PROMOS_UPDATED') {
-        fetchPromos();
+        fetchPromos(true);
       }
     });
     return () => unsubscribe();

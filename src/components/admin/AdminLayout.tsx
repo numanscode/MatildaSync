@@ -14,6 +14,7 @@ import {
   FolderTree,
   ExternalLink 
 } from 'lucide-react';
+import { cachedQuery, CACHE_TTL, invalidateQueryCache } from '../../lib/queryCache';
 
 export const AdminLayout: React.FC = () => {
   const location = useLocation();
@@ -44,20 +45,29 @@ export const AdminLayout: React.FC = () => {
       }
 
       try {
-        const res = await fetch('/api/admin/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: 'include'
-        });
+        const isValid = await cachedQuery(
+          `admin_auth:${token.slice(0, 16)}`,
+          async () => {
+            const res = await fetch('/api/admin/auth/me', {
+              headers: { Authorization: `Bearer ${token}` },
+              credentials: 'include'
+            });
+            return res.ok;
+          },
+          { staleTime: CACHE_TTL.AUTH_SESSION_MS }
+        );
         if (cancelled) return;
-        if (res.ok) {
+        if (isValid) {
           setAuthenticated(true);
         } else {
+          invalidateQueryCache('admin_auth:');
           localStorage.removeItem('admin_token');
           setAuthenticated(false);
           navigate('/admin/login', { replace: true });
         }
       } catch {
         if (!cancelled) {
+          invalidateQueryCache('admin_auth:');
           localStorage.removeItem('admin_token');
           setAuthenticated(false);
           navigate('/admin/login', { replace: true });
@@ -188,6 +198,7 @@ export const AdminLayout: React.FC = () => {
                     try {
                       await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'include' });
                     } catch {}
+                    invalidateQueryCache('admin_auth:');
                     localStorage.removeItem('admin_token');
                     setAuthenticated(false);
                     navigate('/admin/login');

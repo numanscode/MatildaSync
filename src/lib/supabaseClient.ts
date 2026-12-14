@@ -1,4 +1,20 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { cachedQuery, CACHE_TTL, invalidateQueryCache } from './queryCache';
+import { compressImageToWebP } from './imageOptimizer';
+
+/** Explicit column projections to eliminate select('*') over-fetching across the frontend */
+export const SUPABASE_COLUMNS = {
+  PRODUCT:
+    'id, name, slug, price, original_price, description, category, collection, image_url, additional_images, variants, tags, stock_count, is_featured, created_at, updated_at',
+  CATEGORY: 'id, name, slug, description, display_order',
+  ORDER_ADMIN:
+    'id, order_number, customer_name, phone, address, items, total_amount, subtotal, discount_amount, shipping_fee, payment_method, utr_number, screenshot_url, status, courier_name, tracking_number, rejection_reason, promo_code, created_at, updated_at',
+  ORDER_DETAIL:
+    'id, order_number, customer_name, phone, address, items, total_amount, payment_method, utr_number, status, courier_name, tracking_number, rejection_reason, created_at, updated_at',
+  CUSTOMER: 'phone, name, email, order_count, total_spent, is_blacklisted, last_order_at',
+  STORE_SALE: 'id, key, value, sale_active, sale_title, sale_discount_type, sale_discount_amount',
+  STORE_PROMOS: 'id, key, promo_codes, value, updated_at',
+} as const;
 
 // Environment variable reader safe for Vite, Node, and Vercel runtimes
 function getEnv(key: string): string {
@@ -269,11 +285,16 @@ export async function submitOrder(
 
     if (file) {
       try {
-        const fileExt = file.name.split('.').pop() || 'jpg';
+        const optimizedFile = await compressImageToWebP(file, 1200, 0.78);
+        const fileExt = optimizedFile.name.split('.').pop() || 'webp';
         const fileName = `order_${orderNumber}_${Date.now()}.${fileExt}`;
         const { data: uploadData, error: uploadErr } = await client.storage
           .from('product-images')
-          .upload(`proofs/${fileName}`, file, { cacheControl: '3600', upsert: true });
+          .upload(`proofs/${fileName}`, optimizedFile, {
+            contentType: optimizedFile.type || 'image/webp',
+            cacheControl: '31536000',
+            upsert: true,
+          });
 
         if (!uploadErr && uploadData?.path) {
           const { data: pubData } = client.storage.from('product-images').getPublicUrl(`proofs/${fileName}`);
@@ -406,40 +427,51 @@ export async function syncUnsyncedOrders(): Promise<{ syncedCount: number; total
   return { syncedCount, total: localOrders.length };
 }
 
-// 4. Query Order Details across Backend API, Supabase, and LocalStorage
-export async function getOrderDetails(orderNumber: string): Promise<OrderRecord | null> {
+// 4. Query Order Details across Backend API, Supabase, and LocalStorage (deduplicated & cached)
+export async function getOrderDetails(orderNumber: string, forceFresh = false): Promise<OrderRecord | null> {
   if (!orderNumber) return null;
+  const normalizedKey = String(orderNumber).trim().toUpperCase();
 
-  // 1. Try Backend API
-  try {
-    const res = await fetch(`/api/orders/details?order=${encodeURIComponent(orderNumber)}`);
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (e) {}
+  return cachedQuery<OrderRecord | null>(
+    `order_detail:${normalizedKey}`,
+    async () => {
+      // 1. Try Backend API
+      try {
+        const res = await fetch(`/api/orders/details?order=${encodeURIComponent(orderNumber)}`);
+        if (res.ok) {
+          return await res.json();
+        }
+      } catch (e) {}
 
-  // 2. Try Supabase direct query
-  try {
-    const safeOrderNum = String(orderNumber).replace(/[^a-zA-Z0-9_-]/g, '');
-    if (safeOrderNum) {
-      const client = getSupabase();
-      const { data, error } = await client
-        .from('orders')
-        .select('*')
-        .or(`order_number.eq.${safeOrderNum},id.eq.${safeOrderNum}`)
-        .limit(1)
-        .maybeSingle();
+      // 2. Try Supabase direct query with explicit column selection
+      try {
+        const safeOrderNum = String(orderNumber).replace(/[^a-zA-Z0-9_-]/g, '');
+        if (safeOrderNum) {
+          const client = getSupabase();
+          const { data, error } = await client
+            .from('orders')
+            .select(SUPABASE_COLUMNS.ORDER_DETAIL)
+            .or(`order_number.eq.${safeOrderNum},id.eq.${safeOrderNum}`)
+            .limit(1)
+            .maybeSingle();
 
-      if (!error && data) {
-        return data as OrderRecord;
-      }
-    }
-  } catch (e) {}
+          if (!error && data) {
+            return data as OrderRecord;
+          }
+        }
+      } catch (e) {}
 
-  // 3. Try LocalStorage
-  const local = getLocalOrders();
-  const found = local.find(o => o.order_number === orderNumber || o.id === orderNumber);
-  if (found) return found;
+      // 3. Try LocalStorage
+      const local = getLocalOrders();
+      const found = local.find(o => o.order_number === orderNumber || o.id === orderNumber);
+      if (found) return found;
 
-  return null;
+      return null;
+    },
+    { staleTime: CACHE_TTL.ORDER_DETAIL_MS, forceFresh }
+  );
+}
+
+export function invalidateOrderDetailsCache(orderNumber?: string) {
+  invalidateQueryCache(orderNumber ? `order_detail:${String(orderNumber).trim().toUpperCase()}` : 'order_detail:');
 }

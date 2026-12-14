@@ -73,7 +73,7 @@ export const AboutUs: React.FC = () => {
               <img
                 src={imageSrc}
                 alt="Duha Ajaz Pandith, Founder & Creative Head"
-                loading="eager"
+                loading="lazy"
                 decoding="async"
                 onError={handleImageError}
                 className="w-full h-auto max-h-[580px] object-cover rounded-3xl"

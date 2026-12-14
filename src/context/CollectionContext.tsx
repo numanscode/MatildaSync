@@ -299,7 +299,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       // 2. Fetch Categories from backend / Supabase
       try {
-        const fetchedCats = await fetchPublicCategories();
+        const fetchedCats = await fetchPublicCategories(forceFresh);
         if (Array.isArray(fetchedCats)) {
           setCategories((prev) => {
             if (

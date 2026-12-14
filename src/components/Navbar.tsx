@@ -32,30 +32,35 @@ export const Navbar: React.FC = () => {
   const [saleActive, setSaleActive] = useState(false);
   const [saleText, setSaleText] = useState('');
 
-  const loadStoreSettings = useCallback(async () => {
+  const loadStoreSettings = useCallback(async (forceFresh = false) => {
     try {
-      const settings = await fetchStoreSettings();
+      const settings = await fetchStoreSettings(forceFresh);
       setSaleActive(settings.sale_active);
       setSaleText(settings.sale_text || '');
     } catch {}
   }, []);
 
   useEffect(() => {
-    loadStoreSettings();
+    loadStoreSettings(false);
 
-    const handleSettingsUpdate = () => loadStoreSettings();
+    const handleSettingsUpdate = () => loadStoreSettings(true);
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'matilda_store_settings') {
+        loadStoreSettings(true);
+      }
+    };
     window.addEventListener('matilda-settings-updated', handleSettingsUpdate);
-    window.addEventListener('storage', handleSettingsUpdate);
+    window.addEventListener('storage', handleStorageChange);
 
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'SETTINGS_UPDATED') {
-        loadStoreSettings();
+        loadStoreSettings(true);
       }
     });
 
     return () => {
       window.removeEventListener('matilda-settings-updated', handleSettingsUpdate);
-      window.removeEventListener('storage', handleSettingsUpdate);
+      window.removeEventListener('storage', handleStorageChange);
       unsubscribe();
     };
   }, [loadStoreSettings]);

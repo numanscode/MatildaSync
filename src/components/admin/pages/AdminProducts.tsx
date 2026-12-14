@@ -9,6 +9,9 @@ import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
 import { AdminStatCard } from '../shared/AdminStatCard';
 import { AdminBadge } from '../shared/AdminBadge';
+import { OptimizedImage } from '../../OptimizedImage';
+
+const ADMIN_PRODUCTS_PAGE_SIZE = 16;
 
 export const AdminProducts: React.FC = () => {
   const { products, loading, error, lastFetched, fetchProducts, saveProduct, deleteProduct } = useAdminProducts();
@@ -18,6 +21,7 @@ export const AdminProducts: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'out_of_stock'>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any>(null);
@@ -47,14 +51,18 @@ export const AdminProducts: React.FC = () => {
   });
 
   useEffect(() => {
-    fetchProducts();
+    // useAdminProducts already loads from shared cache on mount; only force-refresh on sync events
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'CATALOGUE_UPDATED') {
-        fetchProducts();
+        fetchProducts(true);
       }
     });
     return () => unsubscribe();
   }, [fetchProducts]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, categoryFilter, stockFilter]);
 
   const handleOpenModal = (product: any = null) => {
     setModalError(null);
@@ -229,6 +237,13 @@ export const AdminProducts: React.FC = () => {
     return { totalCount, inStock, outOfStock, totalInventoryValue };
   }, [products]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / ADMIN_PRODUCTS_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedProducts = useMemo(() => {
+    const start = (safePage - 1) * ADMIN_PRODUCTS_PAGE_SIZE;
+    return filteredProducts.slice(start, start + ADMIN_PRODUCTS_PAGE_SIZE);
+  }, [filteredProducts, safePage]);
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -249,7 +264,7 @@ export const AdminProducts: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           {/* Refresh / Fetch Products button */}
           <button
-            onClick={() => fetchProducts()}
+            onClick={() => fetchProducts(true)}
             disabled={loading}
             className="bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 hover:border-[var(--border-admin)] font-micro uppercase tracking-widest text-[10px] px-4 py-2.5 rounded-full shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-50"
             title="Fetch products from backend server and cloud database"
@@ -387,7 +402,7 @@ export const AdminProducts: React.FC = () => {
         </div>
       ) : viewMode === 'grid' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {filteredProducts.map(p => (
+          {paginatedProducts.map(p => (
             <div key={p.id} className="bg-white/80 backdrop-blur-md border border-[var(--border-admin-subtle)] rounded-2xl p-4 flex flex-col gap-3 shadow-xs hover:shadow-md hover:border-[var(--border-admin)] transition-all relative group">
               <div className="absolute top-3 right-3 flex gap-1.5 z-10 bg-white/95 backdrop-blur-sm p-1 rounded-lg border border-gray-100 shadow-xs">
                 <button 
@@ -408,7 +423,13 @@ export const AdminProducts: React.FC = () => {
               
               <div className="w-full aspect-square rounded-xl overflow-hidden bg-gray-50 border border-gray-100 relative">
                  {p.mainImage ? (
-                   <img src={p.mainImage} alt={p.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                   <OptimizedImage
+                     src={p.mainImage}
+                     alt={p.title}
+                     width={400}
+                     quality={75}
+                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                   />
                  ) : (
                    <div className="w-full h-full flex items-center justify-center text-gray-300 text-xs uppercase tracking-widest">
                      No Image
@@ -461,12 +482,18 @@ export const AdminProducts: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredProducts.map(p => (
+                {paginatedProducts.map(p => (
                   <tr key={p.id} className="hover:bg-white transition-colors">
                     <td className="p-4 flex items-center gap-3">
                       <div className="w-10 h-10 rounded-xl overflow-hidden bg-gray-100 border border-gray-200 shrink-0">
                         {p.mainImage ? (
-                          <img src={p.mainImage} alt={p.title} className="w-full h-full object-cover" />
+                          <OptimizedImage
+                            src={p.mainImage}
+                            alt={p.title}
+                            width={120}
+                            quality={75}
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
                           <ImageIcon className="w-4 h-4 text-gray-400 m-auto mt-3" />
                         )}
@@ -512,6 +539,35 @@ export const AdminProducts: React.FC = () => {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {!loading && filteredProducts.length > ADMIN_PRODUCTS_PAGE_SIZE && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+          <p className="font-micro uppercase tracking-widest text-[10px] text-gray-500">
+            showing {(safePage - 1) * ADMIN_PRODUCTS_PAGE_SIZE + 1}–{Math.min(safePage * ADMIN_PRODUCTS_PAGE_SIZE, filteredProducts.length)} of {filteredProducts.length} products
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              className="px-3.5 py-1.5 rounded-full border border-gray-300 text-gray-700 font-micro uppercase tracking-widest text-[10px] hover:border-[var(--border-admin)] disabled:opacity-40 transition-colors"
+            >
+              Prev
+            </button>
+            <span className="font-mono text-xs text-gray-600 px-2">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              className="px-3.5 py-1.5 rounded-full border border-gray-300 text-gray-700 font-micro uppercase tracking-widest text-[10px] hover:border-[var(--border-admin)] disabled:opacity-40 transition-colors"
+            >
+              Next
+            </button>
           </div>
         </div>
       )}

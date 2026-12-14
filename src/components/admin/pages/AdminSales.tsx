@@ -16,9 +16,9 @@ export const AdminSales: React.FC = () => {
   const [saleType, setSaleType] = useState<'percentage' | 'fixed'>('percentage');
   const [saleDiscountAmount, setSaleDiscountAmount] = useState(0);
 
-  const loadStoreSettings = useCallback(async () => {
+  const loadStoreSettings = useCallback(async (forceFresh = false) => {
     try {
-      const settingsObj = await fetchStoreSettings();
+      const settingsObj = await fetchStoreSettings(forceFresh);
       setSaleActive(settingsObj.sale_active);
       setSaleText(settingsObj.sale_text || 'END OF SEASON SALE: UP TO 50% OFF');
       setSaleDiscountPercent(Number(settingsObj.sale_discount_percent) || 0);
@@ -32,10 +32,10 @@ export const AdminSales: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadStoreSettings();
+    loadStoreSettings(false);
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'SETTINGS_UPDATED') {
-        loadStoreSettings();
+        loadStoreSettings(true);
       }
     });
     return () => unsubscribe();

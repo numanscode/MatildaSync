@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useCollection } from '../context/CollectionContext';
 import { Product } from '../types';
 import { X, Sparkles, ShoppingBag, ArrowRight, Heart } from 'lucide-react';
+import { OptimizedImage } from './OptimizedImage';
 
 function buildStylingNotes(product: Product) {
   const cat = (product.category || '').toLowerCase();
@@ -129,18 +130,20 @@ export const LookbookDrawer: React.FC = () => {
               {/* Featured Silhouette Pair */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="aspect-[3/4] rounded-2xl overflow-hidden bg-[var(--card-inner)] border border-[var(--border-main)]/35">
-                  <img
+                  <OptimizedImage
                     src={lookbookProduct.mainImage}
                     alt={lookbookProduct.title}
-                    referrerPolicy="no-referrer"
+                    width={480}
+                    quality={75}
                     className="w-full h-full object-cover"
                   />
                 </div>
                 <div className="aspect-[3/4] rounded-2xl overflow-hidden bg-[var(--card-inner)] border border-[var(--border-main)]/35">
-                  <img
+                  <OptimizedImage
                     src={lookbookProduct.lifestyleImage || lookbookProduct.mainImage}
                     alt={`${lookbookProduct.title} worn`}
-                    referrerPolicy="no-referrer"
+                    width={480}
+                    quality={75}
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -224,10 +227,11 @@ export const LookbookDrawer: React.FC = () => {
                             }}
                             className="flex items-center gap-3 min-w-0 cursor-pointer flex-1"
                           >
-                            <img
+                            <OptimizedImage
                               src={item.mainImage}
                               alt={item.title}
-                              referrerPolicy="no-referrer"
+                              width={140}
+                              quality={75}
                               className="w-12 h-14 rounded-xl object-cover bg-[var(--card-inner)] shrink-0"
                             />
                             <div className="min-w-0">

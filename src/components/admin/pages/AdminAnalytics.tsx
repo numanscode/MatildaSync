@@ -49,21 +49,23 @@ export const AdminAnalytics: React.FC = () => {
         console.warn("Backend status check notice:", e);
       }
 
-      // Direct client probe to verify table access directly from browser
+      // Only run direct client probe if backend status check did not already confirm connectivity
       let clientProbe: any = null;
-      try {
-        const client = getSupabase();
-        if (client) {
-          const { count, error } = await client.from('products').select('id', { count: 'exact', head: true });
-          if (!error) {
-            clientProbe = {
-              connected: true,
-              products_count: count ?? 0
-            };
+      if (serverData?.status !== 'connected') {
+        try {
+          const client = getSupabase();
+          if (client) {
+            const { count, error } = await client.from('products').select('id', { count: 'exact', head: true });
+            if (!error) {
+              clientProbe = {
+                connected: true,
+                products_count: count ?? 0
+              };
+            }
           }
+        } catch (e) {
+          console.warn("Direct Supabase client probe notice:", e);
         }
-      } catch (e) {
-        console.warn("Direct Supabase client probe notice:", e);
       }
 
       const isConnected = (serverData?.status === 'connected') || !!clientProbe?.connected;
@@ -115,12 +117,14 @@ export const AdminAnalytics: React.FC = () => {
     }
   };
 
-  const loadData = async () => {
+  const loadData = async (forceFresh = false) => {
     setLoading(true);
     try {
-      const allOrders = await fetchAllOrders();
+      const [allOrders] = await Promise.all([
+        fetchAllOrders({ limit: 100, offset: 0, forceFresh }),
+        checkDatabaseStatus()
+      ]);
       setOrders(allOrders);
-      checkDatabaseStatus();
     } catch (e) {
       console.error(e);
     } finally {
@@ -129,8 +133,7 @@ export const AdminAnalytics: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
-    checkDatabaseStatus();
+    loadData(false);
   }, []);
 
   // Compute analytics
@@ -209,7 +212,7 @@ export const AdminAnalytics: React.FC = () => {
           </p>
         </div>
         <button
-          onClick={loadData}
+          onClick={() => loadData(true)}
           className="flex items-center gap-1.5 px-4 py-2 border border-[var(--border-admin)] rounded-full text-[var(--border-admin)] hover:bg-[var(--border-admin-subtle)]/40 transition-all font-micro uppercase tracking-wider text-[10px]"
           title="Refresh Data"
         >

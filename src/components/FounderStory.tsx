@@ -29,7 +29,7 @@ export const FounderStory: React.FC = () => {
               <img
                 src={imageSrc}
                 alt="Duha Ajaz Pandith, Founder & Creative Head"
-                loading="eager"
+                loading="lazy"
                 decoding="async"
                 onError={handleImageError}
                 className="w-full h-full object-cover transition-all duration-700"

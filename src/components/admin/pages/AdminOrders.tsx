@@ -31,6 +31,9 @@ import { AdminConfirmModal } from '../shared/AdminConfirmModal';
 import { AdminSearch } from '../shared/AdminSearch';
 import { AdminStatCard } from '../shared/AdminStatCard';
 import { AdminBadge } from '../shared/AdminBadge';
+import { OptimizedImage } from '../../OptimizedImage';
+
+const ORDERS_PAGE_SIZE = 50;
 
 export const AdminOrders: React.FC = () => {
   const [orders, setOrders] = useState<any[]>([]);
@@ -58,12 +61,19 @@ export const AdminOrders: React.FC = () => {
   const [deleteModalOrder, setDeleteModalOrder] = useState<any>(null);
   const [deletingOrder, setDeletingOrder] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  const fetchOrders = async (showLoading = true) => {
+  const fetchOrders = async (showLoading = true, forceFresh = false) => {
     if (showLoading) setLoading(true);
     try {
-      const loadedOrders = await fetchAllOrders();
+      const loadedOrders = await fetchAllOrders({
+        limit: ORDERS_PAGE_SIZE,
+        offset: 0,
+        forceFresh
+      });
       setOrders(loadedOrders);
+      setHasMoreOrders(loadedOrders.length >= ORDERS_PAGE_SIZE);
     } catch (e: any) {
       console.error("Error fetching orders:", e);
       setActionError(e?.message || 'Failed to load orders.');
@@ -72,12 +82,45 @@ export const AdminOrders: React.FC = () => {
     }
   };
 
+  const handleLoadMoreOrders = async () => {
+    if (loadingMore || !hasMoreOrders) return;
+    setLoadingMore(true);
+    setActionError(null);
+    try {
+      const nextBatch = await fetchAllOrders({
+        limit: ORDERS_PAGE_SIZE,
+        offset: orders.length,
+        forceFresh: true
+      });
+      if (nextBatch.length > 0) {
+        setOrders(prev => {
+          const seen = new Set(prev.map(o => o.order_number || o.id));
+          const merged = [...prev];
+          for (const item of nextBatch) {
+            const key = item.order_number || item.id;
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      }
+      setHasMoreOrders(nextBatch.length >= ORDERS_PAGE_SIZE);
+    } catch (e: any) {
+      console.error("Error loading more orders:", e);
+      setActionError(e?.message || 'Failed to load more orders.');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const handleManualSync = async () => {
     setSyncing(true);
     setActionError(null);
     try {
       await syncUnsyncedOrders();
-      await fetchOrders(false);
+      await fetchOrders(false, true);
     } catch (e: any) {
       console.warn("Manual sync notice:", e);
       setActionError(e?.message || 'Failed to sync orders.');
@@ -87,27 +130,16 @@ export const AdminOrders: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchOrders(true);
+    fetchOrders(true, false);
 
-    // Live polling every 10 seconds so all customer checkouts immediately show on desk
-    const interval = setInterval(() => {
-      fetchOrders(false);
-    }, 10000);
-
-    const onFocus = () => {
-      fetchOrders(false);
-    };
-    window.addEventListener('focus', onFocus);
-
+    // Refresh on-demand when another tab or checkout broadcasts an order change
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'ORDERS_UPDATED') {
-        fetchOrders(false);
+        fetchOrders(false, true);
       }
     });
 
     return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
       unsubscribe();
     };
   }, []);
@@ -872,6 +904,20 @@ export const AdminOrders: React.FC = () => {
         </div>
       )}
 
+      {!loading && hasMoreOrders && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            onClick={handleLoadMoreOrders}
+            disabled={loadingMore}
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full border border-[var(--border-admin)] text-[var(--border-admin)] hover:bg-[var(--border-admin)] hover:text-white transition-all font-micro uppercase tracking-widest text-[10px] font-bold disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingMore ? 'animate-spin' : ''}`} />
+            <span>{loadingMore ? 'loading older orders...' : `load more orders (showing ${orders.length})`}</span>
+          </button>
+        </div>
+      )}
+
       {/* REJECTION REASON MODAL */}
       <AdminModal
         isOpen={!!rejectionModalOrder}
@@ -1182,7 +1228,13 @@ export const AdminOrders: React.FC = () => {
                   <div>
                     <h4 className="font-micro uppercase tracking-widest text-[10px] text-gray-400 mb-2 border-b pb-1">Payment Proof Screenshot</h4>
                     <a href={selectedOrder.screenshot_url} target="_blank" rel="noreferrer" className="block border border-gray-200 rounded-xl overflow-hidden p-1 hover:border-[var(--border-admin)] transition-colors group">
-                      <img src={selectedOrder.screenshot_url} alt="Proof" className="w-full h-44 object-cover rounded-lg group-hover:scale-[1.01] transition-transform" />
+                      <OptimizedImage
+                        src={selectedOrder.screenshot_url}
+                        alt="Proof"
+                        width={600}
+                        quality={75}
+                        className="w-full h-44 object-cover rounded-lg group-hover:scale-[1.01] transition-transform"
+                      />
                     </a>
                   </div>
                 )}

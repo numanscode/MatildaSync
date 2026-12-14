@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
 import { fetchAdminProducts, saveAdminProduct, deleteAdminProduct as apiDeleteAdminProduct, getLocalDeletedProductIds } from '../lib/adminApi';
-import { getSupabase, supabaseRowToProduct } from '../lib/supabaseClient';
+import { getSupabase, supabaseRowToProduct, SUPABASE_COLUMNS } from '../lib/supabaseClient';
 
 function withTimeout<T>(promise: PromiseLike<T> | Promise<T> | any, ms = 3000, fallbackVal: T): Promise<T> {
   return Promise.race([
@@ -24,16 +24,16 @@ export const useAdminProducts = () => {
   const [error, setError] = useState<string | null>(null);
   const [lastFetched, setLastFetched] = useState<Date | null>(null);
 
-  const fetchProducts = useCallback(async () => {
+  const fetchProducts = useCallback(async (forceFresh = false) => {
     setLoading(true);
     setError(null);
     const deletedSet = getLocalDeletedProductIds();
     let loadedProducts: any[] | null = null;
 
     try {
-      // 1. Fetch via Express API with timeout
+      // 1. Fetch via deduplicated cached API layer (5-min staleTime unless forceFresh)
       try {
-        const apiProds = await withTimeout(fetchAdminProducts(), 4000, null);
+        const apiProds = await withTimeout(fetchAdminProducts({ forceFresh, limit: 150, offset: 0 }), 4000, null);
         if (Array.isArray(apiProds)) {
           loadedProducts = apiProds;
         }
@@ -41,12 +41,16 @@ export const useAdminProducts = () => {
         console.warn("API products fetch notice:", e);
       }
 
-      // 2. Direct Supabase query with timeout if API gave no list
+      // 2. Direct Supabase query with explicit columns & limit only if API gave no list
       if (loadedProducts === null) {
         try {
           const client = getSupabase();
           const { data: sbProds, error: sbErr } = await withTimeout(
-            client.from('products').select('*').order('created_at', { ascending: false }),
+            client
+              .from('products')
+              .select(SUPABASE_COLUMNS.PRODUCT)
+              .order('created_at', { ascending: false })
+              .range(0, 149),
             4000,
             { data: null, error: null } as any
           );

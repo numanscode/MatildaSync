@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useCollection } from '../context/CollectionContext';
 import { Search, X, ShoppingBag } from 'lucide-react';
+import { OptimizedImage } from './OptimizedImage';
 
 export const SearchModal: React.FC = () => {
   const { isSearchOpen, setIsSearchOpen, openProductModal, addToCart, products } = useCollection();
@@ -116,10 +117,11 @@ export const SearchModal: React.FC = () => {
                         className="group flex items-center justify-between gap-3 p-3 rounded-2xl border border-[var(--border-main)]/40 bg-[var(--card-bg)] hover:border-[var(--border-maroon)] cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <img
+                          <OptimizedImage
                             src={product.mainImage}
                             alt={product.title}
-                            referrerPolicy="no-referrer"
+                            width={140}
+                            quality={75}
                             className="w-12 h-14 object-cover rounded-xl border border-[var(--border-main)]/40 shrink-0"
                           />
                           <div className="min-w-0">

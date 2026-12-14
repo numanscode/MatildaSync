@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useCollection } from '../context/CollectionContext';
 import { Heart, X, ShoppingBag, Trash2, ArrowRight } from 'lucide-react';
+import { OptimizedImage } from './OptimizedImage';
 
 export const WishlistDrawer: React.FC = () => {
   const {
@@ -115,10 +116,11 @@ export const WishlistDrawer: React.FC = () => {
                         }}
                         className="w-20 h-24 rounded-xl overflow-hidden bg-[var(--card-inner)] shrink-0 cursor-pointer"
                       >
-                        <img
+                        <OptimizedImage
                           src={product.mainImage}
                           alt={product.title}
-                          referrerPolicy="no-referrer"
+                          width={200}
+                          quality={75}
                           className="w-full h-full object-cover"
                         />
                       </button>

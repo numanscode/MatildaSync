@@ -16,12 +16,12 @@ export const AdminCustomers: React.FC = () => {
   const [toggling, setToggling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const fetchCustomers = useCallback(async () => {
+  const fetchCustomers = useCallback(async (forceFresh = false) => {
     setLoading(true);
     try {
-      let customerList = await fetchAdminCustomers();
+      let customerList = await fetchAdminCustomers({ limit: 100, offset: 0, forceFresh });
       if (!customerList || customerList.length === 0) {
-        const orders = await fetchAllOrders();
+        const orders = await fetchAllOrders({ limit: 100, offset: 0, forceFresh });
         const custMap = new Map<string, any>();
         orders.forEach(o => {
           if (!o.phone) return;
@@ -55,10 +55,10 @@ export const AdminCustomers: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchCustomers();
+    fetchCustomers(false);
     const unsubscribe = subscribeToSync((msg) => {
       if (msg.type === 'ORDERS_UPDATED') {
-        fetchCustomers();
+        fetchCustomers(true);
       }
     });
     return () => unsubscribe();
@@ -131,7 +131,7 @@ export const AdminCustomers: React.FC = () => {
           </p>
         </div>
         <button
-          onClick={fetchCustomers}
+          onClick={() => fetchCustomers(true)}
           className="flex items-center gap-1.5 px-4 py-2 border border-[var(--border-admin)] rounded-full text-[var(--border-admin)] hover:bg-[var(--border-admin-subtle)]/40 transition-all font-micro uppercase tracking-wider text-[10px]"
           title="Refresh Customers"
         >

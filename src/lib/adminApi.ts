@@ -1,5 +1,7 @@
-import { getSupabase, syncUnsyncedOrders, productToSupabaseRow, supabaseRowToProduct } from './supabaseClient';
+import { getSupabase, syncUnsyncedOrders, productToSupabaseRow, supabaseRowToProduct, SUPABASE_COLUMNS } from './supabaseClient';
 import { broadcastSync } from './syncChannel';
+import { cachedQuery, CACHE_TTL, invalidateQueryCache, getStaleCachedQuery } from './queryCache';
+import { compressImageToWebP } from './imageOptimizer';
 
 function withTimeout<T>(promise: Promise<T>, ms = 3000, fallbackVal: T): Promise<T> {
   return Promise.race([
@@ -74,93 +76,110 @@ function isLocalOrderDeleted(order: any, deletedSet: Set<string>): boolean {
 }
 
 // --- Orders API ---
-export async function fetchAllOrders(): Promise<any[]> {
-  let ordersMap = new Map<string, any>();
-  const deletedSet = getLocalDeletedOrderIds();
+export async function fetchAllOrders(options: { limit?: number; offset?: number; forceFresh?: boolean } = {}): Promise<any[]> {
+  const limit = Math.min(Math.max(1, options.limit ?? 50), 200);
+  const offset = Math.max(0, options.offset ?? 0);
+  const forceFresh = Boolean(options.forceFresh);
 
-  // Run background auto-sync for any pending local orders
-  syncUnsyncedOrders().catch(() => {});
+  return cachedQuery<any[]>(
+    `admin_orders:${limit}:${offset}`,
+    async () => {
+      const ordersMap = new Map<string, any>();
+      const deletedSet = getLocalDeletedOrderIds();
 
-  // 1. Fetch from Express Backend API (authoritative when reachable)
-  let backendAuthoritative = false;
-  try {
-    const res = await withTimeout(fetch(`/api/admin/orders?_t=${Date.now()}`, {
-      headers: getAdminAuthHeaders(),
-      credentials: 'include',
-      cache: 'no-store'
-    }), 5000, null as any);
-    if (res) handleUnauthorized(res);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) {
-        backendAuthoritative = true;
-        data.forEach(order => {
-          if (!isLocalOrderDeleted(order, deletedSet)) {
-            const key = order.order_number || order.id;
-            if (key) ordersMap.set(key, order);
+      // Run background auto-sync for any pending local orders
+      syncUnsyncedOrders().catch(() => {});
+
+      // 1. Fetch from Express Backend API (authoritative when reachable, paginated)
+      let backendAuthoritative = false;
+      try {
+        const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+        if (forceFresh) params.set('fresh', 'true');
+        const res = await withTimeout(fetch(`/api/admin/orders?${params.toString()}`, {
+          headers: getAdminAuthHeaders(),
+          credentials: 'include'
+        }), 5000, null as any);
+        if (res) handleUnauthorized(res);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data)) {
+            backendAuthoritative = true;
+            data.forEach(order => {
+              if (!isLocalOrderDeleted(order, deletedSet)) {
+                const key = order.order_number || order.id;
+                if (key) ordersMap.set(key, order);
+              }
+            });
           }
-        });
+        }
+      } catch (err) {
+        console.warn('API admin orders fetch notice:', err);
       }
-    }
-  } catch (err) {
-    console.warn('API admin orders fetch notice:', err);
-  }
 
-  // 2. Fetch directly from Supabase if backend did not answer
-  if (!backendAuthoritative) {
-    try {
-      const client = getSupabase();
-      const [ordersRes, metaRes] = await Promise.all([
-        client.from('orders').select('*').order('created_at', { ascending: false }).limit(200),
-        client.from('store_settings').select('value').eq('id', 'orders_meta').maybeSingle()
-      ]);
+      // 2. Fetch directly from Supabase if backend did not answer (explicit columns + pagination)
+      if (!backendAuthoritative) {
+        try {
+          const client = getSupabase();
+          const [ordersRes, metaRes] = await Promise.all([
+            client
+              .from('orders')
+              .select(SUPABASE_COLUMNS.ORDER_ADMIN)
+              .order('created_at', { ascending: false })
+              .range(offset, offset + limit - 1),
+            client.from('store_settings').select('value').eq('id', 'orders_meta').maybeSingle()
+          ]);
 
-      const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_ids)
-        ? metaRes.data.value.deleted_ids
-        : [];
-      remoteDeleted.forEach((d: any) => deletedSet.add(String(d)));
+          const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_ids)
+            ? metaRes.data.value.deleted_ids
+            : [];
+          remoteDeleted.forEach((d: any) => deletedSet.add(String(d)));
 
-      if (!ordersRes.error && Array.isArray(ordersRes.data)) {
-        ordersRes.data.forEach((order: any) => {
-          if (!isLocalOrderDeleted(order, deletedSet)) {
-            const key = order.order_number || order.id;
-            if (key && !ordersMap.has(key)) {
-              ordersMap.set(key, order);
+          if (!ordersRes.error && Array.isArray(ordersRes.data)) {
+            ordersRes.data.forEach((order: any) => {
+              if (!isLocalOrderDeleted(order, deletedSet)) {
+                const key = order.order_number || order.id;
+                if (key && !ordersMap.has(key)) {
+                  ordersMap.set(key, order);
+                }
+              }
+            });
+          }
+        } catch (sbErr) {
+          console.warn('Supabase admin orders fetch notice:', sbErr);
+        }
+      }
+
+      // 3. Merge unsynced/local backup orders only on first page (excluding tombstoned deleted orders)
+      if (offset === 0) {
+        try {
+          const localStr = localStorage.getItem('matilda_local_orders');
+          if (localStr) {
+            const localArr = JSON.parse(localStr);
+            if (Array.isArray(localArr)) {
+              localArr.forEach((item: any) => {
+                if (!isLocalOrderDeleted(item, deletedSet)) {
+                  const key = item.order_number || item.id;
+                  if (key && !ordersMap.has(key)) {
+                    ordersMap.set(key, item);
+                  }
+                }
+              });
             }
           }
-        });
+        } catch (err) {
+          console.warn('LocalStorage orders merge notice:', err);
+        }
       }
-    } catch (sbErr) {
-      console.warn('Supabase admin orders fetch notice:', sbErr);
-    }
-  }
 
-  // 3. Merge unsynced/local backup orders (excluding tombstoned deleted orders)
-  try {
-    const localStr = localStorage.getItem('matilda_local_orders');
-    if (localStr) {
-      const localArr = JSON.parse(localStr);
-      if (Array.isArray(localArr)) {
-        localArr.forEach((item: any) => {
-          if (!isLocalOrderDeleted(item, deletedSet)) {
-            const key = item.order_number || item.id;
-            if (key && !ordersMap.has(key)) {
-              ordersMap.set(key, item);
-            }
-          }
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('LocalStorage orders merge notice:', err);
-  }
-
-  // Return sorted by created_at descending
-  return Array.from(ordersMap.values()).sort((a, b) => {
-    const timeA = new Date(a.created_at || 0).getTime();
-    const timeB = new Date(b.created_at || 0).getTime();
-    return timeB - timeA;
-  });
+      // Return sorted by created_at descending
+      return Array.from(ordersMap.values()).sort((a, b) => {
+        const timeA = new Date(a.created_at || 0).getTime();
+        const timeB = new Date(b.created_at || 0).getTime();
+        return timeB - timeA;
+      });
+    },
+    { staleTime: CACHE_TTL.ADMIN_LIST_MS, forceFresh }
+  );
 }
 
 export async function updateOrderStatus(id: string, status: string, additionalData: any = {}): Promise<any> {
@@ -201,7 +220,7 @@ export async function updateOrderStatus(id: string, status: string, additionalDa
       .from('orders')
       .update(updateData)
       .or(`id.eq.${safeId},order_number.eq.${safeId}`)
-      .select();
+      .select(SUPABASE_COLUMNS.ORDER_ADMIN);
 
     if (sbErr) {
       throw new Error(sbErr.message || backendErrMsg || 'Failed to update order status');
@@ -226,6 +245,9 @@ export async function updateOrderStatus(id: string, status: string, additionalDa
     }
   } catch (e) {}
 
+  invalidateQueryCache('admin_orders:');
+  invalidateQueryCache('admin_customers:');
+  invalidateQueryCache('order_detail:');
   broadcastSync({ type: 'ORDERS_UPDATED', timestamp: Date.now() });
   return updatedResult;
 }
@@ -309,6 +331,9 @@ export async function deleteAdminOrder(id: string, orderNumber?: string): Promis
     }
   } catch (e) {}
 
+  invalidateQueryCache('admin_orders:');
+  invalidateQueryCache('admin_customers:');
+  invalidateQueryCache('order_detail:');
   broadcastSync({ type: 'ORDERS_UPDATED', timestamp: Date.now() });
   return true;
 }
@@ -379,21 +404,22 @@ export function unmarkDeletedProductId(id?: string, slug?: string) {
   } catch (e) {}
 }
 
-// Client-side products memory cache to eliminate re-render cascades and network latency
-interface CachedProductData {
-  data: any[];
-  timestamp: number;
-}
-let clientProductsCache: CachedProductData | null = null;
-const CLIENT_CACHE_TTL = 30000; // 30 seconds
-
+// Client-side products memory cache (5-minute staleTime + request deduplication)
 export function invalidateClientProductsCache() {
-  clientProductsCache = null;
+  invalidateQueryCache('public_products');
+  invalidateQueryCache('admin_products:');
 }
 
 // --- Products API ---
-export async function fetchPublicProducts(collectionName?: string, category?: string, forceFresh = false): Promise<any[]> {
+export async function fetchPublicProducts(
+  collectionName?: string,
+  category?: string,
+  forceFresh = false,
+  pagination: { limit?: number; offset?: number } = {}
+): Promise<any[]> {
   const deletedSet = getLocalDeletedProductIds();
+  const limit = Math.min(Math.max(1, pagination.limit ?? 150), 200);
+  const offset = Math.max(0, pagination.offset ?? 0);
 
   const filterList = (items: any[]) => {
     let list = items.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
@@ -414,126 +440,147 @@ export async function fetchPublicProducts(collectionName?: string, category?: st
     return list;
   };
 
-  // 0. Fast-path: Check fresh in-memory cache
-  if (!forceFresh && clientProductsCache && (Date.now() - clientProductsCache.timestamp < CLIENT_CACHE_TTL)) {
-    return filterList(clientProductsCache.data);
-  }
-
-  // 1. Try server API with SWR support
-  try {
-    const queryParams = new URLSearchParams();
-    if (forceFresh) queryParams.set('fresh', 'true');
-    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
-
-    const res = await withTimeout(fetch(`/api/products${queryString}`), 3000, null as any);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data) && data.length > 0) {
-        clientProductsCache = {
-          data,
-          timestamp: Date.now()
-        };
-        try {
-          localStorage.setItem('matilda_products', JSON.stringify(data));
-        } catch {}
-        return filterList(data);
-      }
-    }
-  } catch (e) {
-    console.warn('Public products server API notice (falling back):', e);
-  }
-
-  // 2. Direct Supabase fallback
-  try {
-    const client = getSupabase();
-    const { data: sbProds, error } = await withTimeout(
-      Promise.resolve(client.from('products').select('*')),
-      3500,
-      { data: null, error: new Error('Supabase timeout') } as any
-    );
-    if (!error && Array.isArray(sbProds) && sbProds.length > 0) {
-      const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
-      clientProductsCache = {
-        data: mapped,
-        timestamp: Date.now()
-      };
+  const cacheKey = `public_products:${limit}:${offset}`;
+  const rawList = await cachedQuery<any[]>(
+    cacheKey,
+    async () => {
+      // 1. Try server API with 5-minute SWR support & bounded pagination
       try {
-        localStorage.setItem('matilda_products', JSON.stringify(mapped));
-      } catch {}
-      return filterList(mapped);
-    }
-  } catch (sbErr) {
-    console.warn('Supabase public products fallback notice:', sbErr);
-  }
+        const queryParams = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+        if (forceFresh) queryParams.set('fresh', 'true');
 
-  // 3. Resilient LocalStorage fallback
-  try {
-    const local = localStorage.getItem('matilda_products');
-    if (local) {
-      const parsed = JSON.parse(local);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return filterList(parsed);
+        const res = await withTimeout(fetch(`/api/products?${queryParams.toString()}`), 3000, null as any);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data) && data.length > 0) {
+            try {
+              if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(data));
+            } catch {}
+            return data;
+          }
+        }
+      } catch (e) {
+        console.warn('Public products server API notice (falling back):', e);
       }
+
+      // 2. Direct Supabase fallback (explicit column selection + bounded pagination)
+      try {
+        const client = getSupabase();
+        const { data: sbProds, error } = await withTimeout(
+          Promise.resolve(
+            client
+              .from('products')
+              .select(SUPABASE_COLUMNS.PRODUCT)
+              .order('created_at', { ascending: false })
+              .range(offset, offset + limit - 1)
+          ),
+          3500,
+          { data: null, error: new Error('Supabase timeout') } as any
+        );
+        if (!error && Array.isArray(sbProds) && sbProds.length > 0) {
+          const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
+          try {
+            if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(mapped));
+          } catch {}
+          return mapped;
+        }
+      } catch (sbErr) {
+        console.warn('Supabase public products fallback notice:', sbErr);
+      }
+
+      // 3. Resilient LocalStorage fallback
+      try {
+        const local = localStorage.getItem('matilda_products');
+        if (local) {
+          const parsed = JSON.parse(local);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      } catch {}
+
+      // 4. Stale memory cache fallback
+      const stale = getStaleCachedQuery<any[]>(cacheKey);
+      return Array.isArray(stale) ? stale : [];
+    },
+    {
+      staleTime: CACHE_TTL.STATIC_MS,
+      forceFresh,
+      shouldCache: (val) => Array.isArray(val) && val.length > 0,
     }
-  } catch {}
+  );
 
-  // 4. If memory cache exists even if stale, return it rather than empty
-  if (clientProductsCache && clientProductsCache.data.length > 0) {
-    return filterList(clientProductsCache.data);
-  }
-
-  return [];
+  return filterList(rawList);
 }
 
-export async function fetchAdminProducts(): Promise<any[]> {
+export async function fetchAdminProducts(
+  options: { limit?: number; offset?: number; forceFresh?: boolean } = {}
+): Promise<any[]> {
+  const limit = Math.min(Math.max(1, options.limit ?? 150), 200);
+  const offset = Math.max(0, options.offset ?? 0);
+  const forceFresh = Boolean(options.forceFresh);
   const deletedSet = getLocalDeletedProductIds();
 
-  try {
-    const res = await withTimeout(fetch(`/api/admin/products?_t=${Date.now()}`, {
-      headers: getAdminAuthHeaders(),
-      credentials: 'include',
-      cache: 'no-store'
-    }), 5000, null as any);
-    if (res) handleUnauthorized(res);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) {
-        const filtered = data.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
-        try {
-          localStorage.setItem('matilda_products', JSON.stringify(filtered));
-        } catch {}
-        return filtered;
-      }
-    }
-  } catch (e) {
-    console.warn('API products fetch notice:', e);
-  }
-
-  // Direct Supabase fallback for Admin
-  try {
-    const client = getSupabase();
-    const { data: sbProds, error } = await client.from('products').select('*').order('created_at', { ascending: false });
-    if (!error && Array.isArray(sbProds)) {
-      const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
-      const filtered = mapped.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+  return cachedQuery<any[]>(
+    `admin_products:${limit}:${offset}`,
+    async () => {
       try {
-        localStorage.setItem('matilda_products', JSON.stringify(filtered));
-      } catch {}
-      return filtered;
-    }
-  } catch (sbErr) {
-    console.warn('Supabase admin products fetch notice:', sbErr);
-  }
+        const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+        if (forceFresh) params.set('fresh', 'true');
+        const res = await withTimeout(fetch(`/api/admin/products?${params.toString()}`, {
+          headers: getAdminAuthHeaders(),
+          credentials: 'include'
+        }), 5000, null as any);
+        if (res) handleUnauthorized(res);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data)) {
+            const filtered = data.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+            try {
+              if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(filtered));
+            } catch {}
+            return filtered;
+          }
+        }
+      } catch (e) {
+        console.warn('API products fetch notice:', e);
+      }
 
-  return fetchPublicProducts(undefined, undefined, true);
+      // Direct Supabase fallback for Admin (explicit columns + pagination)
+      try {
+        const client = getSupabase();
+        const { data: sbProds, error } = await client
+          .from('products')
+          .select(SUPABASE_COLUMNS.PRODUCT)
+          .order('created_at', { ascending: false })
+          .range(offset, offset + limit - 1);
+        if (!error && Array.isArray(sbProds)) {
+          const mapped = sbProds.map(supabaseRowToProduct).filter(Boolean);
+          const filtered = mapped.filter((p: any) => !deletedSet.has(p.id) && !deletedSet.has(p.slug));
+          try {
+            if (offset === 0) localStorage.setItem('matilda_products', JSON.stringify(filtered));
+          } catch {}
+          return filtered;
+        }
+      } catch (sbErr) {
+        console.warn('Supabase admin products fetch notice:', sbErr);
+      }
+
+      return fetchPublicProducts(undefined, undefined, forceFresh, { limit, offset });
+    },
+    { staleTime: CACHE_TTL.STATIC_MS, forceFresh }
+  );
 }
 
 // --- Supabase Storage Image Upload Handlers ---
 export async function uploadFileToStorage(file: File, folder: 'catalog' | 'proofs' = 'catalog'): Promise<string> {
-  // 1. Try Express Backend /api/admin/upload (pushes binary buffer to Supabase Storage)
+  // Compress & convert to WebP client-side to permanently cut Supabase Storage egress
+  const optimizedFile = await compressImageToWebP(file, 1280, 0.78);
+
+  // 1. Try Express Backend /api/admin/upload (pushes binary buffer to Supabase Storage with 1-year cacheControl)
   try {
     const uploadData = new FormData();
-    uploadData.append('file', file);
+    uploadData.append('file', optimizedFile);
     uploadData.append('folder', folder);
 
     const token = getAdminToken();
@@ -559,16 +606,17 @@ export async function uploadFileToStorage(file: File, folder: 'catalog' | 'proof
     console.warn('Backend storage upload notice:', e);
   }
 
-  // 2. Direct client-side upload to Supabase Storage Bucket 'product-images'
+  // 2. Direct client-side upload to Supabase Storage Bucket 'product-images' with immutable 1-year cacheControl
   try {
     const client = getSupabase();
-    const fileExt = file.name ? (file.name.split('.').pop() || 'jpg') : 'jpg';
+    const fileExt = optimizedFile.name ? (optimizedFile.name.split('.').pop() || 'webp') : 'webp';
     const filePath = `${folder}/${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
 
     const { data, error } = await client.storage
       .from('product-images')
-      .upload(filePath, file, {
-        contentType: file.type || 'image/jpeg',
+      .upload(filePath, optimizedFile, {
+        contentType: optimizedFile.type || 'image/webp',
+        cacheControl: '31536000',
         upsert: true
       });
 
@@ -661,7 +709,10 @@ export async function saveAdminProduct(prod: any, isEdit: boolean): Promise<any>
       const client = getSupabase();
       const sbRow = productToSupabaseRow(productToSave);
       if (sbRow) {
-        const { data, error } = await client.from('products').upsert(sbRow, { onConflict: 'id' }).select();
+        const { data, error } = await client
+          .from('products')
+          .upsert(sbRow, { onConflict: 'id' })
+          .select(SUPABASE_COLUMNS.PRODUCT);
         if (error) {
           throw new Error(error.message || serverErrorMsg || 'Failed to save product to Supabase');
         }
@@ -818,81 +869,93 @@ function unmarkLocalDeletedCategory(id?: string, slug?: string) {
   } catch (e) {}
 }
 
-export async function fetchPublicCategories(): Promise<any[]> {
-  let cats: any[] | null = null;
+export async function fetchPublicCategories(forceFresh = false): Promise<any[]> {
+  return cachedQuery<any[]>(
+    'public_categories',
+    async () => {
+      let cats: any[] | null = null;
 
-  // 1. Fetch via authoritative Express API endpoint
-  try {
-    const res = await withTimeout(fetch(`/api/categories?_t=${Date.now()}`, { cache: 'no-store' }), 4000, null as any);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) {
-        cats = data;
+      // 1. Fetch via authoritative Express API endpoint (5-minute HTTP/memory cache)
+      try {
+        const query = forceFresh ? '?fresh=true' : '';
+        const res = await withTimeout(fetch(`/api/categories${query}`), 4000, null as any);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data)) {
+            cats = data;
+          }
+        }
+      } catch (e) {
+        console.warn('Public categories fetch notice:', e);
       }
-    }
-  } catch (e) {
-    console.warn('Public categories fetch notice:', e);
-  }
 
-  // 2. Direct Supabase fallback
-  if (cats === null) {
-    try {
-      const client = getSupabase();
-      const [catsRes, metaRes] = await Promise.all([
-        client.from('categories').select('*').order('display_order', { ascending: true }).order('created_at', { ascending: true }),
-        client.from('store_settings').select('value').eq('id', 'categories_meta').maybeSingle()
-      ]);
+      // 2. Direct Supabase fallback (explicit columns + limit)
+      if (cats === null) {
+        try {
+          const client = getSupabase();
+          const [catsRes, metaRes] = await Promise.all([
+            client
+              .from('categories')
+              .select(SUPABASE_COLUMNS.CATEGORY)
+              .order('display_order', { ascending: true })
+              .order('created_at', { ascending: true })
+              .limit(100),
+            client.from('store_settings').select('value').eq('id', 'categories_meta').maybeSingle()
+          ]);
 
-      if (!catsRes.error && Array.isArray(catsRes.data)) {
-        const initialized = Boolean(metaRes?.data?.value?.initialized);
-        const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_slugs)
-          ? new Set(metaRes.data.value.deleted_slugs.map((s: any) => String(s).toLowerCase()))
-          : new Set<string>();
+          if (!catsRes.error && Array.isArray(catsRes.data)) {
+            const initialized = Boolean(metaRes?.data?.value?.initialized);
+            const remoteDeleted = Array.isArray(metaRes?.data?.value?.deleted_slugs)
+              ? new Set(metaRes.data.value.deleted_slugs.map((s: any) => String(s).toLowerCase()))
+              : new Set<string>();
 
-        if (catsRes.data.length > 0 || initialized) {
-          cats = catsRes.data.filter((c: any) => {
-            const slug = String(c.slug || c.name || '').toLowerCase().trim();
-            const id = String(c.id || '').toLowerCase().trim();
-            return !remoteDeleted.has(slug) && !remoteDeleted.has(id) && !remoteDeleted.has(`cat-${slug}`);
-          });
+            if (catsRes.data.length > 0 || initialized) {
+              cats = catsRes.data.filter((c: any) => {
+                const slug = String(c.slug || c.name || '').toLowerCase().trim();
+                const id = String(c.id || '').toLowerCase().trim();
+                return !remoteDeleted.has(slug) && !remoteDeleted.has(id) && !remoteDeleted.has(`cat-${slug}`);
+              });
+            }
+          }
+        } catch (e) {
+          console.warn('Supabase categories fallback notice:', e);
         }
       }
-    } catch (e) {
-      console.warn('Supabase categories fallback notice:', e);
-    }
-  }
 
-  // 3. LocalStorage fallback
-  if (cats === null) {
-    try {
-      const saved = localStorage.getItem('matilda_categories');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          cats = parsed;
-        }
+      // 3. LocalStorage fallback
+      if (cats === null) {
+        try {
+          const saved = localStorage.getItem('matilda_categories');
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              cats = parsed;
+            }
+          }
+        } catch (e) {}
       }
-    } catch (e) {}
-  }
 
-  const finalCats = cats !== null ? cats : DEFAULT_CLIENT_CATEGORIES;
+      const finalCats = cats !== null ? cats : DEFAULT_CLIENT_CATEGORIES;
 
-  const normalized = finalCats.map((c: any, idx: number) => {
-    const name = c.name || c.title || 'Category';
-    const slug = (c.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).toLowerCase().trim();
-    return {
-      id: c.id || `cat-${slug}-${idx}`,
-      name,
-      slug,
-      description: c.description || ''
-    };
-  });
+      const normalized = finalCats.map((c: any, idx: number) => {
+        const name = c.name || c.title || 'Category';
+        const slug = (c.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).toLowerCase().trim();
+        return {
+          id: c.id || `cat-${slug}-${idx}`,
+          name,
+          slug,
+          description: c.description || ''
+        };
+      });
 
-  try {
-    localStorage.setItem('matilda_categories', JSON.stringify(normalized));
-  } catch (e) {}
+      try {
+        localStorage.setItem('matilda_categories', JSON.stringify(normalized));
+      } catch (e) {}
 
-  return normalized;
+      return normalized;
+    },
+    { staleTime: CACHE_TTL.STATIC_MS, forceFresh }
+  );
 }
 
 export async function saveAdminCategory(category: any, isEdit: boolean): Promise<any> {
@@ -979,7 +1042,7 @@ export async function saveAdminCategory(category: any, isEdit: boolean): Promise
       const { data: sbData, error: sbErr } = await client
         .from('categories')
         .upsert(supabaseRow, { onConflict: 'id' })
-        .select()
+        .select(SUPABASE_COLUMNS.CATEGORY)
         .single();
 
       if (sbErr) {
@@ -1020,6 +1083,7 @@ export async function saveAdminCategory(category: any, isEdit: boolean): Promise
     localStorage.setItem('matilda_categories', JSON.stringify(filtered));
   } catch (e) {}
 
+  invalidateQueryCache('public_categories');
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
   return savedCat;
 }
@@ -1104,6 +1168,7 @@ export async function deleteAdminCategory(id: string, slug?: string): Promise<bo
     }
   } catch (e) {}
 
+  invalidateQueryCache('public_categories');
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
   return true;
 }
@@ -1147,6 +1212,7 @@ export async function clearAllAdminCategories(): Promise<any[]> {
     localStorage.setItem('matilda_categories', JSON.stringify([]));
   } catch (e) {}
 
+  invalidateQueryCache('public_categories');
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
   return [];
 }
@@ -1190,6 +1256,7 @@ export async function resetAdminCategories(): Promise<any[]> {
     localStorage.setItem('matilda_categories', JSON.stringify(finalList));
   } catch (e) {}
 
+  invalidateQueryCache('public_categories');
   broadcastSync({ type: 'CATEGORIES_UPDATED', timestamp: Date.now() });
   return finalList;
 }
@@ -1249,54 +1316,65 @@ export function extractSaleSettings(raw: any): NormalizedStoreSaleSettings {
   };
 }
 
-export async function fetchStoreSettings(): Promise<NormalizedStoreSaleSettings> {
-  // 1. Express Backend API (authoritative, no-store)
-  try {
-    const res = await withTimeout(fetch(`/api/store/settings?_t=${Date.now()}`, { cache: 'no-store' }), 4500, null as any);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (data && typeof data === 'object') {
-        const normalized = extractSaleSettings(data);
-        try {
-          localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
-        } catch {}
-        return normalized;
+export async function fetchStoreSettings(forceFresh = false): Promise<NormalizedStoreSaleSettings> {
+  return cachedQuery<NormalizedStoreSaleSettings>(
+    'store_settings',
+    async () => {
+      // 1. Express Backend API (cached 5 min unless forceFresh)
+      try {
+        const query = forceFresh ? '?fresh=true' : '';
+        const res = await withTimeout(fetch(`/api/store/settings${query}`), 4500, null as any);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (data && typeof data === 'object') {
+            const normalized = extractSaleSettings(data);
+            try {
+              localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
+            } catch {}
+            return normalized;
+          }
+        }
+      } catch (e) {
+        console.warn('Store settings API fetch notice:', e);
       }
-    }
-  } catch (e) {
-    console.warn('Store settings API fetch notice:', e);
-  }
 
-  // 2. Direct Supabase fallback
-  try {
-    const client = getSupabase();
-    const { data: rows, error } = await client.from('store_settings').select('*');
-    if (!error && Array.isArray(rows)) {
-      const saleRow =
-        rows.find((s: any) => s.id === 'sale' || s.key === 'sale') ||
-        rows.find((s: any) => s.id === 'store_all' || s.key === 'all') ||
-        rows.find((s: any) => s.id === 'current');
-      if (saleRow) {
-        const normalized = extractSaleSettings(saleRow);
-        try {
-          localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
-        } catch {}
-        return normalized;
+      // 2. Direct Supabase fallback (explicit columns + targeted row filter)
+      try {
+        const client = getSupabase();
+        const { data: rows, error } = await client
+          .from('store_settings')
+          .select(SUPABASE_COLUMNS.STORE_SALE)
+          .in('id', ['sale', 'store_all', 'all', 'current'])
+          .limit(5);
+        if (!error && Array.isArray(rows)) {
+          const saleRow =
+            rows.find((s: any) => s.id === 'sale' || s.key === 'sale') ||
+            rows.find((s: any) => s.id === 'store_all' || s.key === 'all') ||
+            rows.find((s: any) => s.id === 'current');
+          if (saleRow) {
+            const normalized = extractSaleSettings(saleRow);
+            try {
+              localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
+            } catch {}
+            return normalized;
+          }
+        }
+      } catch (e) {
+        console.warn('Supabase store settings fetch notice:', e);
       }
-    }
-  } catch (e) {
-    console.warn('Supabase store settings fetch notice:', e);
-  }
 
-  // 3. LocalStorage fallback
-  try {
-    const local = localStorage.getItem('matilda_store_settings');
-    if (local) {
-      return extractSaleSettings(JSON.parse(local));
-    }
-  } catch (e) {}
+      // 3. LocalStorage fallback
+      try {
+        const local = localStorage.getItem('matilda_store_settings');
+        if (local) {
+          return extractSaleSettings(JSON.parse(local));
+        }
+      } catch (e) {}
 
-  return { ...DEFAULT_SALE_SETTINGS };
+      return { ...DEFAULT_SALE_SETTINGS };
+    },
+    { staleTime: CACHE_TTL.STATIC_MS, forceFresh }
+  );
 }
 
 export async function saveStoreSaleSettings(settings: Partial<NormalizedStoreSaleSettings>): Promise<NormalizedStoreSaleSettings> {
@@ -1370,34 +1448,52 @@ export async function saveStoreSaleSettings(settings: Partial<NormalizedStoreSal
     localStorage.setItem('matilda_store_settings', JSON.stringify(normalized));
   } catch (e) {}
 
+  invalidateQueryCache('store_settings');
   broadcastSync({ type: 'SETTINGS_UPDATED', timestamp: Date.now() });
   return normalized;
 }
 
 // --- Customers API ---
-export async function fetchAdminCustomers(): Promise<any[]> {
-  try {
-    const res = await withTimeout(fetch(`/api/admin/customers?_t=${Date.now()}`, {
-      headers: getAdminAuthHeaders(),
-      credentials: 'include',
-      cache: 'no-store'
-    }), 5000, null as any);
-    if (res) handleUnauthorized(res);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) return data;
-    }
-  } catch (e) {}
+export async function fetchAdminCustomers(
+  options: { limit?: number; offset?: number; forceFresh?: boolean } = {}
+): Promise<any[]> {
+  const limit = Math.min(Math.max(1, options.limit ?? 100), 250);
+  const offset = Math.max(0, options.offset ?? 0);
+  const forceFresh = Boolean(options.forceFresh);
 
-  try {
-    const client = getSupabase();
-    const { data: sbCustomers, error } = await client.from('customers').select('*');
-    if (!error && Array.isArray(sbCustomers)) {
-      return sbCustomers;
-    }
-  } catch (e) {}
+  return cachedQuery<any[]>(
+    `admin_customers:${limit}:${offset}`,
+    async () => {
+      try {
+        const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+        if (forceFresh) params.set('fresh', 'true');
+        const res = await withTimeout(fetch(`/api/admin/customers?${params.toString()}`, {
+          headers: getAdminAuthHeaders(),
+          credentials: 'include'
+        }), 5000, null as any);
+        if (res) handleUnauthorized(res);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data)) return data;
+        }
+      } catch (e) {}
 
-  return [];
+      try {
+        const client = getSupabase();
+        const { data: sbCustomers, error } = await client
+          .from('customers')
+          .select(SUPABASE_COLUMNS.CUSTOMER)
+          .order('total_spent', { ascending: false })
+          .range(offset, offset + limit - 1);
+        if (!error && Array.isArray(sbCustomers)) {
+          return sbCustomers;
+        }
+      } catch (e) {}
+
+      return [];
+    },
+    { staleTime: CACHE_TTL.ADMIN_LIST_MS, forceFresh }
+  );
 }
 
 export async function toggleCustomerBlacklist(
@@ -1430,7 +1526,11 @@ export async function toggleCustomerBlacklist(
   // 2. Direct Supabase fallback (supports both existing rows and customers derived solely from orders)
   try {
     const client = getSupabase();
-    const { data: found, error: findErr } = await client.from('customers').select('*').eq('phone', phone).maybeSingle();
+    const { data: found, error: findErr } = await client
+      .from('customers')
+      .select(SUPABASE_COLUMNS.CUSTOMER)
+      .eq('phone', phone)
+      .maybeSingle();
     if (findErr) {
       throw new Error(findErr.message || backendError || 'Failed to look up customer');
     }
@@ -1441,11 +1541,12 @@ export async function toggleCustomerBlacklist(
         .from('customers')
         .update({ is_blacklisted: newStatus, updated_at: new Date().toISOString() })
         .eq('phone', phone)
-        .select()
+        .select(SUPABASE_COLUMNS.CUSTOMER)
         .single();
       if (updErr) {
         throw new Error(updErr.message || backendError || 'Failed to update customer blacklist status');
       }
+      invalidateQueryCache('admin_customers:');
       return updatedRow || { ...found, is_blacklisted: newStatus };
     } else {
       const nextStatus = fallbackCustomer ? !fallbackCustomer.is_blacklisted : true;
@@ -1460,11 +1561,12 @@ export async function toggleCustomerBlacklist(
       const { data: upsertedRow, error: upsErr } = await client
         .from('customers')
         .upsert(newRow, { onConflict: 'phone' })
-        .select()
+        .select(SUPABASE_COLUMNS.CUSTOMER)
         .single();
       if (upsErr) {
         throw new Error(upsErr.message || backendError || 'Failed to save customer blacklist status');
       }
+      invalidateQueryCache('admin_customers:');
       return upsertedRow || newRow;
     }
   } catch (sbErr: any) {
@@ -1526,84 +1628,91 @@ function extractPromosFromRow(row: any): { list: any[] | null; initialized: bool
   return { list: null, initialized: false };
 }
 
-export async function fetchAdminPromos(): Promise<any[]> {
-  // 1. Express Backend API (authoritative, reads both id='promos' and key='promos', zero-cache)
-  try {
-    const res = await withTimeout(fetch(`/api/admin/promos?_t=${Date.now()}`, {
-      headers: getAdminAuthHeaders(),
-      credentials: 'include',
-      cache: 'no-store'
-    }), 5000, null as any);
-    if (res) handleUnauthorized(res);
-    if (res && res.ok) {
-      const data = await safeJson(res);
-      if (Array.isArray(data)) {
-        const sanitized = data.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
-        try {
-          localStorage.setItem('matilda_promos', JSON.stringify(sanitized));
-          localStorage.setItem('matilda_promos_initialized', 'true');
-        } catch {}
-        return sanitized;
-      }
-    }
-  } catch (e) {
-    console.warn('API promos fetch notice:', e);
-  }
-
-  // 2. Direct Supabase fallback
-  try {
-    const client = getSupabase();
-    const { data: rows, error } = await client
-      .from('store_settings')
-      .select('id, key, promo_codes, value, updated_at')
-      .or('id.eq.promos,key.eq.promos');
-
-    if (!error && Array.isArray(rows) && rows.length > 0) {
-      const sorted = [...rows].sort((a, b) => {
-        if (a.id === 'promos' && b.id !== 'promos') return -1;
-        if (b.id === 'promos' && a.id !== 'promos') return 1;
-        return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
-      });
-
-      for (const row of sorted) {
-        const extracted = extractPromosFromRow(row);
-        if (extracted.list !== null) {
-          try {
-            localStorage.setItem('matilda_promos', JSON.stringify(extracted.list));
-            if (extracted.initialized) localStorage.setItem('matilda_promos_initialized', 'true');
-          } catch {}
-          return extracted.list;
+export async function fetchAdminPromos(forceFresh = false): Promise<any[]> {
+  return cachedQuery<any[]>(
+    'store_promos',
+    async () => {
+      // 1. Express Backend API (5-minute cached unless forceFresh)
+      try {
+        const query = forceFresh ? '?fresh=true' : '';
+        const res = await withTimeout(fetch(`/api/admin/promos${query}`, {
+          headers: getAdminAuthHeaders(),
+          credentials: 'include'
+        }), 5000, null as any);
+        if (res) handleUnauthorized(res);
+        if (res && res.ok) {
+          const data = await safeJson(res);
+          if (Array.isArray(data)) {
+            const sanitized = data.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
+            try {
+              localStorage.setItem('matilda_promos', JSON.stringify(sanitized));
+              localStorage.setItem('matilda_promos_initialized', 'true');
+            } catch {}
+            return sanitized;
+          }
         }
+      } catch (e) {
+        console.warn('API promos fetch notice:', e);
       }
-    }
-  } catch (e) {
-    console.warn('Supabase promos fetch notice:', e);
-  }
 
-  // 3. LocalStorage fallback (including intentionally empty [])
-  try {
-    const local = localStorage.getItem('matilda_promos');
-    if (local !== null) {
-      const parsed = JSON.parse(local);
-      if (Array.isArray(parsed)) {
-        return parsed.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
+      // 2. Direct Supabase fallback (explicit columns + limit)
+      try {
+        const client = getSupabase();
+        const { data: rows, error } = await client
+          .from('store_settings')
+          .select(SUPABASE_COLUMNS.STORE_PROMOS)
+          .or('id.eq.promos,key.eq.promos')
+          .limit(5);
+
+        if (!error && Array.isArray(rows) && rows.length > 0) {
+          const sorted = [...rows].sort((a, b) => {
+            if (a.id === 'promos' && b.id !== 'promos') return -1;
+            if (b.id === 'promos' && a.id !== 'promos') return 1;
+            return new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime();
+          });
+
+          for (const row of sorted) {
+            const extracted = extractPromosFromRow(row);
+            if (extracted.list !== null) {
+              try {
+                localStorage.setItem('matilda_promos', JSON.stringify(extracted.list));
+                if (extracted.initialized) localStorage.setItem('matilda_promos_initialized', 'true');
+              } catch {}
+              return extracted.list;
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('Supabase promos fetch notice:', e);
       }
-    }
-  } catch (e) {}
 
-  return [
-    {
-      code: 'WELCOME10',
-      discount_type: 'percentage',
-      discount_percentage: 10,
-      discount_amount: 0,
-      bogo_buy: 1,
-      bogo_get: 1,
-      target_type: 'global',
-      target_products: [],
-      is_active: true
-    }
-  ];
+      // 3. LocalStorage fallback (including intentionally empty [])
+      try {
+        const local = localStorage.getItem('matilda_promos');
+        if (local !== null) {
+          const parsed = JSON.parse(local);
+          if (Array.isArray(parsed)) {
+            return parsed.filter((p: any) => p && String(p.code || '').trim()).map(sanitizeClientPromo);
+          }
+        }
+      } catch (e) {}
+
+      return [
+        {
+          code: 'WELCOME10',
+          discount_type: 'percentage',
+          discount_percentage: 10,
+          discount_amount: 0,
+          bogo_buy: 1,
+          bogo_get: 1,
+          target_type: 'global',
+          target_products: [],
+          is_active: true
+        }
+      ];
+    },
+    { staleTime: CACHE_TTL.STATIC_MS, forceFresh }
+  );
 }
 
 export async function saveAdminPromos(promos: any[]): Promise<any[]> {
@@ -1674,6 +1783,7 @@ export async function saveAdminPromos(promos: any[]): Promise<any[]> {
     localStorage.setItem('matilda_promos_initialized', 'true');
   } catch (e) {}
 
+  invalidateQueryCache('store_promos');
   broadcastSync({ type: 'PROMOS_UPDATED', timestamp: Date.now() });
   return finalPromos;
 }
